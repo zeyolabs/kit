@@ -37,24 +37,26 @@ describe('Crypto.getRandomSecret', () => {
 });
 
 describe('Crypto.hashSecret / verifySecret', () => {
-	it('is deterministic', () => {
-		expect(Crypto.hashSecret('a-secret')).toBe(Crypto.hashSecret('a-secret'));
+	it('is deterministic', async () => {
+		expect(await Crypto.hashSecret('a-secret')).toBe(await Crypto.hashSecret('a-secret'));
 	});
 
-	it('differs for different inputs', () => {
-		expect(Crypto.hashSecret('a-secret')).not.toBe(Crypto.hashSecret('another-secret'));
+	it('differs for different inputs', async () => {
+		expect(await Crypto.hashSecret('a-secret')).not.toBe(await Crypto.hashSecret('another-secret'));
 	});
 
-	it('never equals the raw input', () => {
-		expect(Crypto.hashSecret('a-secret')).not.toBe('a-secret');
+	it('never equals the raw input', async () => {
+		expect(await Crypto.hashSecret('a-secret')).not.toBe('a-secret');
 	});
 
-	it('verifySecret confirms a matching secret/hash pair', () => {
+	it('verifySecret confirms a matching secret/hash pair', async () => {
 		const secret = 'a-secret';
-		expect(Crypto.verifySecret(secret, Crypto.hashSecret(secret))).toBe(true);
+		expect(await Crypto.verifySecret(secret, await Crypto.hashSecret(secret))).toBe(true);
 	});
 
-	it('verifySecret rejects a mismatched secret', () => {
-		expect(Crypto.verifySecret('wrong-secret', Crypto.hashSecret('right-secret'))).toBe(false);
+	it('verifySecret rejects a mismatched secret', async () => {
+		expect(await Crypto.verifySecret('wrong-secret', await Crypto.hashSecret('right-secret'))).toBe(
+			false
+		);
 	});
 });

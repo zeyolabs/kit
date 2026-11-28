@@ -1,36 +1,45 @@
-import { sha256 } from '@oslojs/crypto/sha2';
-import { constantTimeEqual } from '@oslojs/crypto/subtle';
-import { decodeHex, encodeHexLowerCase } from '@oslojs/encoding';
+const encoder = new TextEncoder();
 
-/** Small, dependency-free crypto primitives shared across every realm that mints or verifies a
- *  secret (order links, cron/webhook headers, …) — a plain object of pure functions, not a
- *  service: nothing here reads a binding or holds state. A `Crypto` helper, minus the
- *  token-at-rest `encrypt`/`decrypt` this project has no use for. */
+const toHex = (bytes: Uint8Array) =>
+	Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+async function sha256(value: string): Promise<Uint8Array> {
+	return new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)));
+}
+
+/** Compares in time that depends only on the length, never on where the bytes first differ. */
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length !== b.length) return false;
+	let diff = 0;
+	for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!;
+	return diff === 0;
+}
+
+/** Small crypto primitives shared across every realm that mints or verifies a secret (order
+ *  links, cron/webhook headers, …), on WebCrypto so they run on any Worker. */
 export const Crypto = {
-	/** sha256 of a secret, hex-encoded — what's actually stored (never the raw secret), so a
-	 *  leaked DB row can't be replayed. Pair with `verifySecret` to check one back. */
-	hashSecret(secret: string): string {
-		return encodeHexLowerCase(sha256(new TextEncoder().encode(secret)));
-	},
-
 	/** A fresh, random, hex-encoded secret of `byteLength` bytes (defaults to 32 — 256 bits). */
 	getRandomSecret(byteLength = 32): string {
-		return encodeHexLowerCase(crypto.getRandomValues(new Uint8Array(byteLength)));
+		return toHex(crypto.getRandomValues(new Uint8Array(byteLength)));
+	},
+
+	/** sha256 of a secret, hex-encoded — what's actually stored (never the raw secret), so a
+	 *  leaked DB row can't be replayed. Pair with `verifySecret` to check one back. */
+	async hashSecret(secret: string): Promise<string> {
+		return toHex(await sha256(secret));
 	},
 
 	/** Constant-time string compare for secret-guarded routes/webhooks (a cron-secret header, a
 	 *  webhook's clientState, …). Returns `false` (never throws) on a length mismatch, so this is
 	 *  safe on arbitrary header/query input. */
 	timingSafeEquals(a: string, b: string): boolean {
-		const enc = new TextEncoder();
-		return constantTimeEqual(enc.encode(a), enc.encode(b));
+		return constantTimeEqual(encoder.encode(a), encoder.encode(b));
 	},
 
 	/** Constant-time check that `secret` hashes to `hash` (as produced by `hashSecret`) — never a
 	 *  plain `===` on the derived hash, or a failed check's timing could leak how many leading
 	 *  bytes matched. */
-	verifySecret(secret: string, hash: string): boolean {
-		const provided = sha256(new TextEncoder().encode(secret));
-		return constantTimeEqual(provided, decodeHex(hash));
+	async verifySecret(secret: string, hash: string): Promise<boolean> {
+		return constantTimeEqual(encoder.encode(await Crypto.hashSecret(secret)), encoder.encode(hash));
 	},
 };

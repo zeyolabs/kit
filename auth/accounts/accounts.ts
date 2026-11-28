@@ -55,7 +55,7 @@ export class AccountService {
 			.set({ acceptedAt: now })
 			.where(
 				and(
-					eq(accountInvites.tokenHash, Crypto.hashSecret(token)),
+					eq(accountInvites.tokenHash, await Crypto.hashSecret(token)),
 					isNull(accountInvites.acceptedAt)
 				)
 			)
@@ -136,7 +136,7 @@ export class AccountService {
 			expiresAt: now + INVITE_TTL_MS,
 			invitedBy: actor.userId,
 			policy: input.policy,
-			tokenHash: Crypto.hashSecret(token),
+			tokenHash: await Crypto.hashSecret(token),
 		});
 		return token;
 	}
@@ -222,7 +222,7 @@ export class AccountService {
 			.innerJoin(accounts, eq(accounts.id, accountInvites.accountId))
 			.where(
 				and(
-					eq(accountInvites.tokenHash, Crypto.hashSecret(token)),
+					eq(accountInvites.tokenHash, await Crypto.hashSecret(token)),
 					isNull(accountInvites.acceptedAt),
 					gt(accountInvites.expiresAt, now)
 				)

@@ -103,7 +103,7 @@ export class SignInManager {
 			const challenge = this.takeChallenge();
 			const passkey = await this.signIn.findPasskey(body.data.credential.rawId);
 			if (!passkey) throw new PasskeyError('Unknown passkey');
-			const signCount = Passkeys.verifyAuthentication(
+			const signCount = await Passkeys.verifyAuthentication(
 				body.data.credential,
 				challenge,
 				this.relyingParty(),
@@ -134,7 +134,7 @@ export class SignInManager {
 			.safeParse(await this.event.request.json().catch(() => null));
 		if (!body.success) return json({ message: 'Malformed request' }, { status: 400 });
 		try {
-			const credential = Passkeys.verifyRegistration(
+			const credential = await Passkeys.verifyRegistration(
 				body.data.credential,
 				this.takeChallenge(),
 				this.relyingParty()

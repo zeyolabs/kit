@@ -1,4 +1,4 @@
-import { encodeBase64urlNoPadding } from '@oslojs/encoding';
+import { isoBase64URL } from '@simplewebauthn/server/helpers';
 
 import type {
 	AuthenticationResponse,
@@ -6,8 +6,8 @@ import type {
 	RelyingParty,
 } from '../sessions/passkeys/passkeys';
 
-// A software ES256 authenticator: just enough CBOR, authenticator data and DER to drive the
-// passkey ceremonies in tests with real WebCrypto signatures.
+// A software ES256 or RS256 authenticator: just enough CBOR, authenticator data and DER to drive
+// the passkey ceremonies in tests with real WebCrypto signatures.
 
 type Cbor = Cbor[] | number | string | Uint8Array | { entries: [Cbor, Cbor][] };
 
@@ -54,7 +54,27 @@ function toDer(signature: Uint8Array): Uint8Array {
 	return new Uint8Array([0x30, body.length, ...body]);
 }
 
-const b64 = (bytes: Uint8Array) => encodeBase64urlNoPadding(bytes);
+const b64 = (bytes: Uint8Array) => isoBase64URL.fromBuffer(new Uint8Array(bytes));
+
+/** A DER length: short form below 128, else the 0x8N byte-count form. */
+function derLength(length: number): number[] {
+	if (length < 0x80) return [length];
+	const bytes: number[] = [];
+	for (let v = length; v > 0; v >>= 8) bytes.unshift(v & 0xff);
+	return [0x80 | bytes.length, ...bytes];
+}
+
+/** PKCS#1 `RSAPublicKey` DER, the format RS256 passkeys were stored in before COSE. */
+function pkcs1(n: Uint8Array, e: Uint8Array): Uint8Array {
+	const int = (bytes: Uint8Array) => {
+		const body = bytes[0]! & 0x80 ? [0, ...bytes] : [...bytes];
+		return [0x02, ...derLength(body.length), ...body];
+	};
+	const body = [...int(n), ...int(e)];
+	return new Uint8Array([0x30, ...derLength(body.length), ...body]);
+}
+
+type Algorithm = 'ES256' | 'RS256';
 
 export class TestAuthenticator {
 	counter = 0;
@@ -64,14 +84,26 @@ export class TestAuthenticator {
 		return b64(this.credentialId);
 	}
 
-	private constructor(private readonly keys: CryptoKeyPair) {}
+	private constructor(
+		private readonly keys: CryptoKeyPair,
+		readonly algorithm: Algorithm
+	) {}
 
-	static async create() {
-		const keys = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+	static async create(algorithm: Algorithm = 'ES256') {
+		const params =
+			algorithm === 'ES256'
+				? { name: 'ECDSA', namedCurve: 'P-256' }
+				: {
+						hash: 'SHA-256',
+						modulusLength: 2048,
+						name: 'RSASSA-PKCS1-v1_5',
+						publicExponent: new Uint8Array([1, 0, 1]),
+					};
+		const keys = (await crypto.subtle.generateKey(params, true, [
 			'sign',
 			'verify',
 		])) as CryptoKeyPair;
-		return new TestAuthenticator(keys);
+		return new TestAuthenticator(keys, algorithm);
 	}
 
 	/** Whether the public key's x or y coordinate starts with a zero byte. */
@@ -80,17 +112,17 @@ export class TestAuthenticator {
 		return raw[1] === 0 || raw[33] === 0;
 	}
 
+	/** The public key in the pre-COSE stored format: a SEC1 point (ES256) or PKCS#1 (RS256). */
+	async legacyPublicKey(): Promise<Uint8Array> {
+		if (this.algorithm === 'ES256') {
+			return new Uint8Array(await crypto.subtle.exportKey('raw', this.keys.publicKey));
+		}
+		const { e, n } = await this.rsaJwk();
+		return pkcs1(n, e);
+	}
+
 	async register(challenge: string, rp: RelyingParty): Promise<RegistrationResponse> {
-		const raw = new Uint8Array(await crypto.subtle.exportKey('raw', this.keys.publicKey));
-		const coseKey = cbor({
-			entries: [
-				[1, 2],
-				[3, -7],
-				[-1, 1],
-				[-2, raw.slice(1, 33)],
-				[-3, raw.slice(33, 65)],
-			],
-		});
+		const coseKey = await this.coseKey();
 		const authData = concat(
 			await this.rpIdHash(rp.id),
 			[this.flags | 0x40],
@@ -137,20 +169,28 @@ export class TestAuthenticator {
 			overrides.origin ?? rp.origin
 		);
 		const clientHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataJSON));
-		const signature = new Uint8Array(
-			await crypto.subtle.sign(
-				{ hash: 'SHA-256', name: 'ECDSA' },
-				this.keys.privateKey,
-				concat(authData, clientHash)
-			)
-		);
+		const message = concat(authData, clientHash);
+		const signature =
+			this.algorithm === 'ES256'
+				? toDer(
+						new Uint8Array(
+							await crypto.subtle.sign(
+								{ hash: 'SHA-256', name: 'ECDSA' },
+								this.keys.privateKey,
+								message
+							)
+						)
+					)
+				: new Uint8Array(
+						await crypto.subtle.sign('RSASSA-PKCS1-v1_5', this.keys.privateKey, message)
+					);
 		return {
 			id: this.id,
 			rawId: this.id,
 			response: {
 				authenticatorData: b64(authData),
 				clientDataJSON: b64(clientDataJSON),
-				signature: b64(toDer(signature)),
+				signature: b64(signature),
 				userHandle: null,
 			},
 			type: 'public-key',
@@ -161,6 +201,30 @@ export class TestAuthenticator {
 		return new TextEncoder().encode(JSON.stringify({ challenge, origin, type }));
 	}
 
+	private async coseKey(): Promise<number[]> {
+		if (this.algorithm === 'RS256') {
+			const { e, n } = await this.rsaJwk();
+			return cbor({
+				entries: [
+					[1, 3],
+					[3, -257],
+					[-1, n],
+					[-2, e],
+				],
+			});
+		}
+		const raw = new Uint8Array(await crypto.subtle.exportKey('raw', this.keys.publicKey));
+		return cbor({
+			entries: [
+				[1, 2],
+				[3, -7],
+				[-1, 1],
+				[-2, raw.slice(1, 33)],
+				[-3, raw.slice(33, 65)],
+			],
+		});
+	}
+
 	private counterBytes() {
 		const c = this.counter;
 		return [(c >>> 24) & 0xff, (c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff];
@@ -168,5 +232,10 @@ export class TestAuthenticator {
 
 	private async rpIdHash(rpId: string) {
 		return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rpId)));
+	}
+
+	private async rsaJwk() {
+		const jwk = await crypto.subtle.exportKey('jwk', this.keys.publicKey);
+		return { e: isoBase64URL.toBuffer(jwk.e!), n: isoBase64URL.toBuffer(jwk.n!) };
 	}
 }

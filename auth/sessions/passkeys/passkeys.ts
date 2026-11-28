@@ -1,40 +1,23 @@
+import { verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server';
 import {
-	decodePKIXECDSASignature,
-	decodeSEC1PublicKey,
-	p256,
-	verifyECDSASignature,
-} from '@oslojs/crypto/ecdsa';
-import {
-	decodePKCS1RSAPublicKey,
-	RSAPublicKey,
-	sha256ObjectIdentifier,
-	verifyRSASSAPKCS1v15Signature,
-} from '@oslojs/crypto/rsa';
-import { sha256 } from '@oslojs/crypto/sha2';
-import { constantTimeEqual } from '@oslojs/crypto/subtle';
-import { decodeBase64urlIgnorePadding, encodeBase64urlNoPadding } from '@oslojs/encoding';
-import {
-	ClientDataType,
-	coseAlgorithmES256,
-	coseAlgorithmRS256,
-	coseEllipticCurveP256,
-	COSEKeyType,
-	createAssertionSignatureMessage,
-	parseAttestationObject,
-	parseAuthenticatorData,
-	parseClientDataJSON,
-} from '@oslojs/webauthn';
+	cose,
+	COSEALG,
+	decodeClientDataJSON,
+	decodeCredentialPublicKey,
+	isoBase64URL,
+	isoCBOR,
+} from '@simplewebauthn/server/helpers';
 import { z } from 'zod';
 
 import type { AuthUser } from '../../sign-in';
 
-// WebAuthn passkeys, verified server-side with oslo (pure JS, runs on Workers). Only what a
-// passkey sign-in needs: no attestation (we ask for `none` and never trust a vendor's chain),
-// user verification required, ES256 and RS256 keys. Options and responses travel as the
-// WebAuthn JSON forms, so the browser side is `PublicKeyCredential.parse*OptionsFromJSON` and
-// `credential.toJSON()` (see `client.ts`).
+// WebAuthn passkeys, verified server-side with @simplewebauthn/server (WebCrypto, runs on
+// Workers). Only what a passkey sign-in needs: no attestation (we ask for `none` and never trust
+// a vendor's chain), user verification required, ES256 and RS256 keys. Options and responses
+// travel as the WebAuthn JSON forms, so the browser side is
+// `PublicKeyCredential.parse*OptionsFromJSON` and `credential.toJSON()` (see `client.ts`).
 
-const ALGORITHMS = [coseAlgorithmES256, coseAlgorithmRS256];
+const ALGORITHMS = [COSEALG.ES256, COSEALG.RS256];
 
 /** Adding a passkey needs a session signed in this recently, so a stolen session cookie can't
  *  quietly plant a lasting credential. */
@@ -74,7 +57,7 @@ export type AuthenticationResponse = z.infer<typeof AuthenticationResponse>;
 
 /** A fresh challenge, base64url. The caller keeps it (a short-lived cookie) until the response. */
 function newChallenge(): string {
-	return encodeBase64urlNoPadding(crypto.getRandomValues(new Uint8Array(32)));
+	return isoBase64URL.fromBuffer(crypto.getRandomValues(new Uint8Array(32)));
 }
 
 /** `PublicKeyCredentialCreationOptionsJSON` for adding a passkey to `user`. */
@@ -94,7 +77,7 @@ function registrationOptions(
 		timeout: 120_000,
 		user: {
 			displayName: user.email,
-			id: encodeBase64urlNoPadding(new TextEncoder().encode(String(user.id))),
+			id: isoBase64URL.fromUTF8String(String(user.id)),
 			name: user.email,
 		},
 	};
@@ -111,123 +94,141 @@ function authenticationOptions(rp: RelyingParty, challenge: string) {
 	};
 }
 
-/** A P-256 point as uncompressed SEC1 (`04 || x || y`, each coordinate left-padded to 32 bytes).
- *  oslo's `encodeSEC1Uncompressed` pads a coordinate with a leading zero byte on the wrong end,
- *  which breaks about 1 in 256 keys. */
-function encodeP256Point(x: bigint, y: bigint): Uint8Array {
-	const out = new Uint8Array(65);
-	out[0] = 0x04;
-	for (const [offset, value] of [
-		[1, x],
-		[33, y],
-	] as const) {
-		let v = value;
-		for (let i = offset + 31; i >= offset; i--) {
-			out[i] = Number(v & 0xffn);
-			v >>= 8n;
-		}
-	}
-	return out;
+/** The DER INTEGERs of a PKCS#1 `RSAPublicKey` (`SEQUENCE { n, e }`), without sign padding. */
+function readPkcs1(der: Uint8Array): [Uint8Array, Uint8Array] {
+	let at = 0;
+	const length = () => {
+		const first = der[at++]!;
+		if (first < 0x80) return first;
+		let value = 0;
+		for (let i = 0; i < (first & 0x7f); i++) value = (value << 8) | der[at++]!;
+		return value;
+	};
+	const integer = () => {
+		if (der[at++] !== 0x02) throw new PasskeyError('Malformed stored key');
+		const size = length();
+		let bytes = der.slice(at, at + size);
+		at += size;
+		while (bytes.length > 1 && bytes[0] === 0) bytes = bytes.slice(1);
+		return bytes;
+	};
+	if (der[at++] !== 0x30) throw new PasskeyError('Malformed stored key');
+	length();
+	return [integer(), integer()];
 }
 
-function decode(value: string, what: string): Uint8Array {
+/** The stored key as COSE. Passkeys saved before the switch to @simplewebauthn hold an
+ *  uncompressed P-256 point (ES256) or PKCS#1 bytes (RS256); newer ones are COSE already. */
+function coseKey(algorithm: number, stored: Uint8Array): Uint8Array {
+	const isCborMap = stored[0]! >= 0xa0 && stored[0]! <= 0xbf;
+	if (isCborMap) return stored;
+	if (algorithm === COSEALG.ES256 && stored[0] === 0x04 && stored.length === 65) {
+		return isoCBOR.encode(
+			new Map<number, number | Uint8Array>([
+				[cose.COSEKEYS.alg, COSEALG.ES256],
+				[cose.COSEKEYS.crv, cose.COSECRV.P256],
+				[cose.COSEKEYS.kty, cose.COSEKTY.EC2],
+				[cose.COSEKEYS.x, stored.slice(1, 33)],
+				[cose.COSEKEYS.y, stored.slice(33)],
+			])
+		);
+	}
+	if (algorithm === COSEALG.RS256 && stored[0] === 0x30) {
+		const [n, e] = readPkcs1(stored);
+		return isoCBOR.encode(
+			new Map<number, number | Uint8Array>([
+				[cose.COSEKEYS.alg, COSEALG.RS256],
+				[cose.COSEKEYS.e, e],
+				[cose.COSEKEYS.kty, cose.COSEKTY.RSA],
+				[cose.COSEKEYS.n, n],
+			])
+		);
+	}
+	throw new PasskeyError('Unsupported stored key');
+}
+
+/** Rejects a ceremony run inside another site's iframe. The library only does when the browser
+ *  sends `topOrigin`, which Safari doesn't. */
+function rejectCrossOrigin(clientDataJSON: string) {
+	let crossOrigin: boolean | undefined;
 	try {
-		return decodeBase64urlIgnorePadding(value);
+		({ crossOrigin } = decodeClientDataJSON(clientDataJSON));
 	} catch {
-		throw new PasskeyError(`Malformed ${what}`);
+		throw new PasskeyError('Malformed clientDataJSON');
+	}
+	if (crossOrigin) throw new PasskeyError('Cross-origin ceremony');
+}
+
+/** The library's own errors become `PasskeyError`s, which callers turn into a 400. */
+async function verified<T>(run: () => Promise<T>): Promise<T> {
+	try {
+		return await run();
+	} catch (err) {
+		if (err instanceof PasskeyError) throw err;
+		throw new PasskeyError(err instanceof Error ? err.message : 'Verification failed');
 	}
 }
 
-function checkClientData(
-	clientDataJSON: Uint8Array,
-	type: ClientDataType,
+/** Verifies a registration response and returns the credential to store (its COSE public key). */
+async function verifyRegistration(
+	response: RegistrationResponse,
 	challenge: string,
 	rp: RelyingParty
 ) {
-	const clientData = parseClientDataJSON(clientDataJSON);
-	if (clientData.type !== type) throw new PasskeyError('Wrong ceremony type');
-	if (!constantTimeEqual(clientData.challenge, decode(challenge, 'challenge'))) {
-		throw new PasskeyError('Challenge mismatch');
-	}
-	if (clientData.origin !== rp.origin) throw new PasskeyError('Origin mismatch');
-	if (clientData.crossOrigin) throw new PasskeyError('Cross-origin ceremony');
-}
-
-/** Verifies a registration response and returns the credential to store. */
-function verifyRegistration(response: RegistrationResponse, challenge: string, rp: RelyingParty) {
-	checkClientData(
-		decode(response.response.clientDataJSON, 'clientDataJSON'),
-		ClientDataType.Create,
-		challenge,
-		rp
+	rejectCrossOrigin(response.response.clientDataJSON);
+	const result = await verified(() =>
+		verifyRegistrationResponse({
+			expectedChallenge: challenge,
+			expectedOrigin: rp.origin,
+			expectedRPID: rp.id,
+			requireUserVerification: true,
+			response: { ...response, clientExtensionResults: {} },
+			supportedAlgorithmIDs: ALGORITHMS,
+		})
 	);
-	const { authenticatorData } = parseAttestationObject(
-		decode(response.response.attestationObject, 'attestationObject')
-	);
-	if (!authenticatorData.verifyRelyingPartyIdHash(rp.id)) throw new PasskeyError('Wrong RP id');
-	if (!authenticatorData.userPresent || !authenticatorData.userVerified) {
-		throw new PasskeyError('User not verified');
-	}
-	const credential = authenticatorData.credential;
-	if (!credential) throw new PasskeyError('No credential');
-	const id = encodeBase64urlNoPadding(credential.id);
-	if (id !== response.rawId) throw new PasskeyError('Credential id mismatch');
-
-	const key = credential.publicKey;
-	const algorithm = key.algorithm();
-	let publicKey: Uint8Array;
-	if (algorithm === coseAlgorithmES256 && key.type() === COSEKeyType.EC2) {
-		const ec2 = key.ec2();
-		if (ec2.curve !== coseEllipticCurveP256) throw new PasskeyError('Unsupported curve');
-		publicKey = encodeP256Point(ec2.x, ec2.y);
-	} else if (algorithm === coseAlgorithmRS256 && key.type() === COSEKeyType.RSA) {
-		const rsa = key.rsa();
-		publicKey = new RSAPublicKey(rsa.n, rsa.e).encodePKCS1();
-	} else {
-		throw new PasskeyError('Unsupported algorithm');
-	}
+	if (!result.verified) throw new PasskeyError('Registration not verified');
+	const { credential } = result.registrationInfo;
+	if (credential.id !== response.rawId) throw new PasskeyError('Credential id mismatch');
+	const algorithm = Number(decodeCredentialPublicKey(credential.publicKey).get(cose.COSEKEYS.alg));
+	if (!ALGORITHMS.includes(algorithm)) throw new PasskeyError('Unsupported algorithm');
 	const transports = (response.response.transports ?? []).join(',');
-	return { algorithm, id, publicKey, signCount: authenticatorData.signatureCounter, transports };
+	return {
+		algorithm,
+		id: credential.id,
+		publicKey: credential.publicKey,
+		signCount: credential.counter,
+		transports,
+	};
 }
 
 /** Verifies a sign-in response against the stored passkey; returns the new signature counter. */
-function verifyAuthentication(
+async function verifyAuthentication(
 	response: AuthenticationResponse,
 	challenge: string,
 	rp: RelyingParty,
-	stored: { algorithm: number; publicKey: Uint8Array; signCount: number }
-): number {
-	const clientDataJSON = decode(response.response.clientDataJSON, 'clientDataJSON');
-	checkClientData(clientDataJSON, ClientDataType.Get, challenge, rp);
-	const rawAuthenticatorData = decode(response.response.authenticatorData, 'authenticatorData');
-	const authenticatorData = parseAuthenticatorData(rawAuthenticatorData);
-	if (!authenticatorData.verifyRelyingPartyIdHash(rp.id)) throw new PasskeyError('Wrong RP id');
-	if (!authenticatorData.userPresent || !authenticatorData.userVerified) {
-		throw new PasskeyError('User not verified');
-	}
-
-	const hash = sha256(createAssertionSignatureMessage(rawAuthenticatorData, clientDataJSON));
-	const signature = decode(response.response.signature, 'signature');
-	let valid = false;
-	try {
-		if (stored.algorithm === coseAlgorithmES256) {
-			const key = decodeSEC1PublicKey(p256, stored.publicKey);
-			valid = verifyECDSASignature(key, hash, decodePKIXECDSASignature(signature));
-		} else if (stored.algorithm === coseAlgorithmRS256) {
-			const key = decodePKCS1RSAPublicKey(stored.publicKey);
-			valid = verifyRSASSAPKCS1v15Signature(key, sha256ObjectIdentifier, hash, signature);
-		}
-	} catch {
-		valid = false;
-	}
-	if (!valid) throw new PasskeyError('Bad signature');
-
-	// Authenticators that count (security keys) must move forward; synced passkeys always send 0.
-	const count = authenticatorData.signatureCounter;
-	if ((count !== 0 || stored.signCount !== 0) && count <= stored.signCount) {
-		throw new PasskeyError('Signature counter went backwards: possible cloned key');
-	}
-	return count;
+	stored: { algorithm: number; id: string; publicKey: Uint8Array; signCount: number }
+): Promise<number> {
+	rejectCrossOrigin(response.response.clientDataJSON);
+	const result = await verified(() =>
+		verifyAuthenticationResponse({
+			credential: {
+				counter: stored.signCount,
+				id: stored.id,
+				publicKey: new Uint8Array(coseKey(stored.algorithm, stored.publicKey)),
+			},
+			expectedChallenge: challenge,
+			expectedOrigin: rp.origin,
+			expectedRPID: rp.id,
+			requireUserVerification: true,
+			response: {
+				...response,
+				clientExtensionResults: {},
+				response: { ...response.response, userHandle: response.response.userHandle ?? undefined },
+			},
+		})
+	);
+	if (!result.verified) throw new PasskeyError('Bad signature');
+	return result.authenticationInfo.newCounter;
 }
 
 export const Passkeys = {

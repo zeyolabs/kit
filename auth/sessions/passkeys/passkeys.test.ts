@@ -29,7 +29,7 @@ beforeEach(async () => {
 
 async function registered() {
 	const challenge = Passkeys.newChallenge();
-	const credential = Passkeys.verifyRegistration(
+	const credential = await Passkeys.verifyRegistration(
 		await authenticator.register(challenge, rp),
 		challenge,
 		rp
@@ -53,22 +53,24 @@ describe('registration', () => {
 	it('rejects a different challenge, origin or RP', async () => {
 		const challenge = Passkeys.newChallenge();
 		const response = await authenticator.register(challenge, rp);
-		expect(() => Passkeys.verifyRegistration(response, Passkeys.newChallenge(), rp)).toThrow(
-			PasskeyError
-		);
-		expect(() =>
+		await expect(
+			Passkeys.verifyRegistration(response, Passkeys.newChallenge(), rp)
+		).rejects.toThrow(PasskeyError);
+		await expect(
 			Passkeys.verifyRegistration(response, challenge, { ...rp, origin: 'https://evil.example' })
-		).toThrow('Origin mismatch');
-		expect(() =>
+		).rejects.toThrow(PasskeyError);
+		await expect(
 			Passkeys.verifyRegistration(response, challenge, { ...rp, id: 'example.org' })
-		).toThrow(PasskeyError);
+		).rejects.toThrow(PasskeyError);
 	});
 
 	it('requires user verification', async () => {
 		authenticator.flags = 0x01;
 		const challenge = Passkeys.newChallenge();
 		const response = await authenticator.register(challenge, rp);
-		expect(() => Passkeys.verifyRegistration(response, challenge, rp)).toThrow('User not verified');
+		await expect(Passkeys.verifyRegistration(response, challenge, rp)).rejects.toThrow(
+			PasskeyError
+		);
 	});
 
 	it('lists existing passkeys as excluded', () => {
@@ -83,7 +85,7 @@ describe('authentication', () => {
 		const stored = await registered();
 		const challenge = Passkeys.newChallenge();
 		const response = await authenticator.signIn(challenge, rp);
-		expect(Passkeys.verifyAuthentication(response, challenge, rp, stored)).toBe(0);
+		expect(await Passkeys.verifyAuthentication(response, challenge, rp, stored)).toBe(0);
 	});
 
 	it('rejects a signature from another key', async () => {
@@ -91,8 +93,8 @@ describe('authentication', () => {
 		const other = await TestAuthenticator.create();
 		const challenge = Passkeys.newChallenge();
 		const response = await other.signIn(challenge, rp);
-		expect(() => Passkeys.verifyAuthentication(response, challenge, rp, stored)).toThrow(
-			'Bad signature'
+		await expect(Passkeys.verifyAuthentication(response, challenge, rp, stored)).rejects.toThrow(
+			PasskeyError
 		);
 	});
 
@@ -100,16 +102,16 @@ describe('authentication', () => {
 		const stored = await registered();
 		const challenge = Passkeys.newChallenge();
 		const response = await authenticator.signIn(challenge, rp);
-		expect(() =>
+		await expect(
 			Passkeys.verifyAuthentication(response, Passkeys.newChallenge(), rp, stored)
-		).toThrow('Challenge mismatch');
+		).rejects.toThrow(PasskeyError);
 		const phished = await authenticator.signIn(challenge, rp, { origin: 'https://evil.example' });
-		expect(() => Passkeys.verifyAuthentication(phished, challenge, rp, stored)).toThrow(
-			'Origin mismatch'
+		await expect(Passkeys.verifyAuthentication(phished, challenge, rp, stored)).rejects.toThrow(
+			PasskeyError
 		);
 		const otherRp = await authenticator.signIn(challenge, rp, { rpId: 'evil.example' });
-		expect(() => Passkeys.verifyAuthentication(otherRp, challenge, rp, stored)).toThrow(
-			'Wrong RP id'
+		await expect(Passkeys.verifyAuthentication(otherRp, challenge, rp, stored)).rejects.toThrow(
+			PasskeyError
 		);
 	});
 
@@ -118,10 +120,10 @@ describe('authentication', () => {
 		authenticator.counter = 5;
 		const challenge = Passkeys.newChallenge();
 		const response = await authenticator.signIn(challenge, rp);
-		expect(Passkeys.verifyAuthentication(response, challenge, rp, stored)).toBe(5);
-		expect(() =>
+		expect(await Passkeys.verifyAuthentication(response, challenge, rp, stored)).toBe(5);
+		await expect(
 			Passkeys.verifyAuthentication(response, challenge, rp, { ...stored, signCount: 5 })
-		).toThrow('possible cloned key');
+		).rejects.toThrow(PasskeyError);
 	});
 });
 
@@ -134,7 +136,7 @@ describe('keys whose coordinate starts with a zero byte', () => {
 		}
 		expect(unusual).not.toBeNull();
 		const challenge = Passkeys.newChallenge();
-		const credential = Passkeys.verifyRegistration(
+		const credential = await Passkeys.verifyRegistration(
 			await unusual!.register(challenge, rp),
 			challenge,
 			rp
@@ -142,7 +144,7 @@ describe('keys whose coordinate starts with a zero byte', () => {
 		const login = Passkeys.newChallenge();
 		const response = await unusual!.signIn(login, rp);
 		expect(
-			Passkeys.verifyAuthentication(response, login, rp, { ...credential, signCount: 0 })
+			await Passkeys.verifyAuthentication(response, login, rp, { ...credential, signCount: 0 })
 		).toBe(0);
 	});
 });
@@ -155,4 +157,52 @@ describe('Passkeys.delete', () => {
 		expect(await signIn.deletePasskey(user.id, stored.id)).toBe(true);
 		expect(await signIn.findPasskey(stored.id)).toBeNull();
 	});
+});
+
+describe('RS256 passkeys', () => {
+	it('register and sign in', async () => {
+		const rsa = await TestAuthenticator.create('RS256');
+		const challenge = Passkeys.newChallenge();
+		const credential = await Passkeys.verifyRegistration(
+			await rsa.register(challenge, rp),
+			challenge,
+			rp
+		);
+		expect(credential.algorithm).toBe(-257);
+		const login = Passkeys.newChallenge();
+		const response = await rsa.signIn(login, rp);
+		expect(
+			await Passkeys.verifyAuthentication(response, login, rp, { ...credential, signCount: 0 })
+		).toBe(0);
+	});
+});
+
+describe('keys stored before COSE', () => {
+	for (const [algorithm, alg] of [
+		['ES256', -7],
+		['RS256', -257],
+	] as const) {
+		it(`still verify a ${algorithm} key stored in the old format`, async () => {
+			const legacy = await TestAuthenticator.create(algorithm);
+			const stored = {
+				algorithm: alg,
+				id: legacy.id,
+				publicKey: await legacy.legacyPublicKey(),
+				signCount: 0,
+			};
+			const challenge = Passkeys.newChallenge();
+			const response = await legacy.signIn(challenge, rp);
+			expect(await Passkeys.verifyAuthentication(response, challenge, rp, stored)).toBe(0);
+			const other = await TestAuthenticator.create(algorithm);
+			const forged = await other.signIn(challenge, rp);
+			await expect(
+				Passkeys.verifyAuthentication(
+					{ ...forged, id: legacy.id, rawId: legacy.id },
+					challenge,
+					rp,
+					stored
+				)
+			).rejects.toThrow(PasskeyError);
+		});
+	}
 });

@@ -90,7 +90,7 @@ export class SignInService {
 			.set({ usedAt: now })
 			.where(
 				and(
-					eq(authTokens.tokenHash, Crypto.hashSecret(token)),
+					eq(authTokens.tokenHash, await Crypto.hashSecret(token)),
 					isNull(authTokens.usedAt),
 					gt(authTokens.expiresAt, now)
 				)
@@ -113,7 +113,7 @@ export class SignInService {
 			expiresAt,
 			id,
 			lastUsedAt: now,
-			secretHash: Crypto.hashSecret(secret),
+			secretHash: await Crypto.hashSecret(secret),
 			userId,
 		});
 		return { expiresAt, id, token: `${id}.${secret}` };
@@ -177,7 +177,7 @@ export class SignInService {
 			createdAt: now,
 			email,
 			expiresAt: now + SignInService.LINK_TTL_MS,
-			tokenHash: Crypto.hashSecret(token),
+			tokenHash: await Crypto.hashSecret(token),
 		});
 		return token;
 	}
@@ -263,7 +263,7 @@ export class SignInService {
 	async savePasskey(
 		userId: number,
 		name: string,
-		credential: ReturnType<typeof Passkeys.verifyRegistration>,
+		credential: Awaited<ReturnType<typeof Passkeys.verifyRegistration>>,
 		now = Date.now()
 	): Promise<void> {
 		await this.db.insert(passkeys).values({ ...credential, createdAt: now, name, userId });
@@ -282,7 +282,7 @@ export class SignInService {
 			.innerJoin(users, eq(users.id, sessions.userId))
 			.where(eq(sessions.id, split.id))
 			.limit(1);
-		if (!row || !Crypto.verifySecret(split.secret, row.session.secretHash)) return null;
+		if (!row || !(await Crypto.verifySecret(split.secret, row.session.secretHash))) return null;
 		if (row.session.expiresAt <= now) return null;
 		const { avatarUrl, email, id, name } = row.user;
 		const { createdAt, expiresAt } = row.session;
