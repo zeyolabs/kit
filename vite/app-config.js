@@ -47,6 +47,8 @@ export const AppVite = {
 				// Not `cloudflare:workers`: adapter-cloudflare stubs it so SvelteKit can analyse routes in Node.
 				rollupOptions: { external: ['cloudflare:sockets', 'cloudflare:email'] },
 			},
+			// Beside the ESLint and Prettier caches, so CI can restore one `.cache` folder.
+			cacheDir: '.cache/.vite',
 			// The pre-bundler can't parse the TypeScript in their .svelte.ts files.
 			optimizeDeps: { exclude: packages.map((name) => `@zeyolabs/${name}`) },
 			plugins: [
