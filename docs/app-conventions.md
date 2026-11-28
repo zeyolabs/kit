@@ -28,6 +28,9 @@ own `CLAUDE.md` holds only what is specific to it.
 ## SvelteKit 3
 
 - Config lives in each app's `vite.config.ts` through `AppVite.config` (no `svelte.config.js`).
+- Fonts are self-hosted and chosen by each project: import them in CSS (e.g. `@fontsource`) and set
+  `--font-sans`, `--font-mono` and `--font-heading`. The CSP allows fonts only from the app's own
+  origin.
 - App imports use `#lib/...` with the file extension; use `$app/env`, not `$app/environment`.
 - `resolve('shop')` takes no leading slash for plain paths.
 - Server actions are remote functions (`Remote.Form/Query/Cmd` from `@zeyolabs/kit/server/remote-functions`),
