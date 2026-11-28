@@ -11,6 +11,7 @@ describe('AppVite.config', () => {
 			sentryProject: 'shop',
 		});
 		expect(config.server).toEqual({ port: 5174, strictPort: true });
+		expect(config.cacheDir).toBe('.cache/.vite');
 		expect(config.optimizeDeps?.exclude).toEqual([
 			'@zeyolabs/kit',
 			'@zeyolabs/shopping',
