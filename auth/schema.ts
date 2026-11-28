@@ -56,7 +56,8 @@ export const authTokens = sqliteTable(
 	(table) => [index('auth_tokens_email_idx').on(table.email)]
 );
 
-/** WebAuthn credentials. `publicKey` is SEC1 (ES256) or PKCS#1 (RS256), per `algorithm`. */
+/** WebAuthn credentials. `publicKey` is a COSE key; rows saved before @simplewebauthn hold SEC1
+ *  (ES256) or PKCS#1 (RS256), converted when read. */
 export const passkeys = sqliteTable(
 	'passkeys',
 	{
