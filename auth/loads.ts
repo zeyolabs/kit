@@ -7,7 +7,7 @@ import { Auth } from './config';
 import { Login } from './login';
 import { AuthHandle } from './sessions/handle';
 import { Passkeys } from './sessions/passkeys/passkeys';
-import { SignInService } from './sign-in';
+import { SIGN_IN_TURNSTILE_ACTION, SignInService } from './sign-in';
 
 type LoadEvent = Pick<RequestEvent, 'locals' | 'url'>;
 
@@ -26,6 +26,7 @@ function loginLoad(event: LoadEvent) {
 		next,
 		sent: params.has('sent'),
 		token,
+		turnstileAction: SIGN_IN_TURNSTILE_ACTION,
 		turnstileSiteKey: turnstile?.().siteKey() ?? null,
 	};
 }

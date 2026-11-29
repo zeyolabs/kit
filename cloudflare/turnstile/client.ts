@@ -1,10 +1,12 @@
-import { verifyTurnstile } from '../../server/turnstile';
+import { type TurnstileExpectation, verifyTurnstile } from '../../server/turnstile';
+
+export type TurnstileCheck = TurnstileExpectation & { ip: null | string; token: string };
 
 export interface ITurnstileClient {
 	/** The widget's public site key. */
 	siteKey(): string;
-	/** True only when the token verifies. An empty token is false without a request. */
-	verify(check: { ip: null | string; token: string }): Promise<boolean>;
+	/** True only when the token verifies for this action and hostname. An empty token is false without a request. */
+	verify(check: TurnstileCheck): Promise<boolean>;
 }
 
 /** Cloudflare's Turnstile siteverify API. */
@@ -15,9 +17,9 @@ export class TurnstileClient implements ITurnstileClient {
 		return this.keys.siteKey;
 	}
 
-	async verify({ ip, token }: { ip: null | string; token: string }): Promise<boolean> {
+	async verify({ action, hostname, ip, token }: TurnstileCheck): Promise<boolean> {
 		if (!token) return false;
-		return verifyTurnstile(token, ip, this.keys.secret);
+		return verifyTurnstile(token, ip, this.keys.secret, { action, hostname });
 	}
 }
 
@@ -30,7 +32,7 @@ export class DevTurnstileClient implements ITurnstileClient {
 		return TEST_SITE_KEY;
 	}
 
-	verify({ token }: { ip: null | string; token: string }): Promise<boolean> {
+	verify({ token }: TurnstileCheck): Promise<boolean> {
 		return Promise.resolve(Boolean(token));
 	}
 }

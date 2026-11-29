@@ -59,6 +59,7 @@ export class SignInManager {
 		const { error, sent } = await this.signIn.requestLink({
 			accessEmail: AuthHandle.locals(this.event).accessEmail,
 			email: form.get('email'),
+			hostname: this.event.url.hostname,
 			ip: this.event.getClientAddress(),
 			next,
 			origin: this.event.url.origin,
