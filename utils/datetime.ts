@@ -1,5 +1,5 @@
 import {
-	type CalendarDate,
+	CalendarDate,
 	type DateDuration,
 	DateFormatter,
 	fromDate,
@@ -8,7 +8,7 @@ import {
 	now,
 	parseDate,
 	startOfMonth,
-	type Time,
+	Time,
 	toCalendarDate,
 	today,
 	toTime,
@@ -185,6 +185,11 @@ const NumFormatter = new DateFormatter(DEFAULT_LOCALE, {
 	year: 'numeric',
 });
 
+const MonthFormatter = new DateFormatter(DEFAULT_LOCALE, {
+	month: 'short',
+	year: '2-digit',
+});
+
 /**
  * @param date The CalendarDate object to format.
  * @returns The formatted date string in dd/mm/yyyy format.
@@ -257,6 +262,34 @@ function formatTimeFull(time: Time): string {
 	const minutes = padNum(time.minute, 2);
 	const seconds = padNum(time.second, 2);
 	return `${hours}:${minutes}:${seconds}`;
+}
+
+/** @example "Oct 23" */
+function formatMonth(date: CalendarDate): string {
+	return formatDate(date, MonthFormatter);
+}
+
+/** @example "5 Oct 2023, 14:30" */
+function formatDateTime(datetime: ZonedDateTime): string {
+	return `${formatDateFull(toCalendarDate(datetime))}, ${formatTime(toTime(datetime))}`;
+}
+
+function formatTimeEnd(timeStart: Time, durationMinutes: number): string {
+	return formatTime(timeStart.add({ minutes: durationMinutes }));
+}
+
+/** Rebuilds a date from a `$state.snapshot`, which drops the class. */
+function unfreezeDate(raw: { day: number; month: number; year: number }): CalendarDate {
+	return new CalendarDate(raw.year, raw.month, raw.day);
+}
+
+function unfreezeTime(raw: {
+	hour: number;
+	millisecond: number;
+	minute: number;
+	second: number;
+}): Time {
+	return new Time(raw.hour, raw.minute, raw.second, raw.millisecond);
 }
 
 /* Helpers */
@@ -402,16 +435,21 @@ export const Datetime = {
 	formatAbsolute,
 	formatDateFull,
 	formatDateISO,
+	formatDateNum,
 	formatDateShort,
+	formatDateTime,
 	formatDateWithDaysAgo,
 	formatDayShort,
 	formatLocalDateFull,
 	formatLocalDateNum,
 	formatLocalDateTime,
 	formatLocalTime,
+	formatMonth,
 	formatRelativeAgo,
 	formatRelativeShort,
 	formatTime,
+	formatTimeEnd,
+	formatTimeFull,
 	formatWeekdayDay,
 	getDayIndexOfDate,
 	getDayOfDate,
@@ -422,6 +460,8 @@ export const Datetime = {
 	isDateDay,
 	toUnixMillis,
 	toUnixSeconds,
+	unfreezeDate,
+	unfreezeTime,
 	weekdayShort,
 	zonedFromPgTimestamp,
 	zonedFromUnixMillis,
