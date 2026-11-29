@@ -1,8 +1,23 @@
-/** Secrets typed to the names a package defined; reads the isolate's resolved `EnvStore`. */
-export type Secrets<Name extends string> = {
-	get(name: Name): string;
-	/** `null` instead of throwing when unset in this env. */
-	getNull(name: Name): null | string;
+declare const bindingType: unique symbol;
+/** A binding's type in `EnvStore.define`: `{ DB: binding<D1Database>() }`. */
+export type Binding<T> = { readonly [bindingType]: T };
+export const binding = <T>(): Binding<T> => ({}) as Binding<T>;
+
+type EnvSpec<S extends string, V extends string, B extends Record<string, Binding<unknown>>> = {
+	bindings?: B;
+	/** Secrets Store bindings: fetched by `resolve()`. */
+	secrets?: readonly S[];
+	/** Plain `vars`. */
+	vars?: readonly V[];
+};
+
+/** One property per defined name: secrets and vars as strings, bindings as their own type. */
+export type DefinedEnv<
+	S extends string,
+	V extends string,
+	B extends Record<string, Binding<unknown>>,
+> = { readonly [K in keyof B]: B[K] extends Binding<infer T> ? T : never } & {
+	readonly [K in S | V]: string;
 };
 
 /** Config vars (`vars` in wrangler.jsonc) AND secrets (Secrets Store bindings in prod, plain
@@ -22,14 +37,26 @@ export class EnvStore {
 		return EnvStore.instance;
 	}
 
-	/** Names the Secrets Store bindings a package reads, at module scope in a module the entry point
-	 *  (hooks, Worker) imports: `resolve()` fetches only defined names, and runs on the first request. */
-	static define<const Name extends string>(names: readonly Name[]): Secrets<Name> {
-		for (const name of names) EnvStore.secretNames.add(name);
-		return {
-			get: (name) => EnvStore.current().secret(name),
-			getNull: (name) => EnvStore.current().secretNull(name),
+	/** The env a package reads, typed by name. Call at module scope in a module the entry point
+	 *  (hooks, Worker) imports: `resolve()` fetches only defined secrets, on the first request.
+	 *  Properties read the resolved store on access, so read them inside handlers. */
+	static define<
+		const S extends string = never,
+		const V extends string = never,
+		B extends Record<string, Binding<unknown>> = Record<never, Binding<unknown>>,
+	>(spec: EnvSpec<S, V, B>): DefinedEnv<S, V, B> {
+		const env = {};
+		const add = (name: string, read: (store: EnvStore) => unknown) => {
+			if (name in env) throw new Error(`EnvStore.define: "${name}" is defined twice`);
+			Object.defineProperty(env, name, { enumerable: true, get: () => read(EnvStore.current()) });
 		};
+		for (const name of spec.secrets ?? []) {
+			EnvStore.secretNames.add(name);
+			add(name, (store) => store.secret(name));
+		}
+		for (const name of spec.vars ?? []) add(name, (store) => store.string(name));
+		for (const name of Object.keys(spec.bindings ?? {})) add(name, (store) => store.binding(name));
+		return env as DefinedEnv<S, V, B>;
 	}
 
 	/** Test-only: clears the cached instance so the next `resolve()` call rebuilds against
@@ -114,7 +141,7 @@ export class EnvStore {
 	}
 
 	/** A secret: a Secrets Store binding in prod (resolved in `resolve()` when its name was
-	 *  defined), or a plain string locally. Prefer the typed `Secrets` from `define`. */
+	 *  defined), or a plain string locally. Prefer the typed env from `define`. */
 	secret(name: string): string {
 		const resolved = this.secrets[name];
 		if (resolved != null) return resolved;

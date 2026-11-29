@@ -5,10 +5,14 @@ import type { WorkerMiddleware } from '../../cloudflare/workers';
 import { runWithContext } from '../../cloudflare/context';
 // Workers analog of rust-common's RequestMetrics/track_metrics — pushes rather than scrapes.
 import { waitUntil } from '../../cloudflare/wait-until';
-import { EnvStore, envStore } from '../../utils/env';
+import { binding, EnvStore } from '../../utils/env';
 import { count, gauge, type IPrometheusClient, PrometheusClient } from './client';
 
-const secrets = EnvStore.define(['PROMETHEUS_PASSWORD']);
+const env = EnvStore.define({
+	bindings: { PROMETHEUS_VPC: binding<Fetcher>() },
+	secrets: ['PROMETHEUS_PASSWORD'],
+	vars: ['PROMETHEUS_USER'],
+});
 
 /** Does nothing — the fallback `client()` returns when `PROMETHEUS_*` isn't configured in this
  *  env, so a caller expecting "swallow-and-log" fire-and-forget metrics (see `pushAndForget`'s own
@@ -33,11 +37,10 @@ let instance: IPrometheusClient | null = null;
 function client(): IPrometheusClient {
 	if (instance) return instance;
 	try {
-		const env = envStore();
 		return (instance = new PrometheusClient({
-			password: secrets.get('PROMETHEUS_PASSWORD'),
-			user: env.string('PROMETHEUS_USER'),
-			vpc: env.vpc('PROMETHEUS_VPC'),
+			password: env.PROMETHEUS_PASSWORD,
+			user: env.PROMETHEUS_USER,
+			vpc: env.PROMETHEUS_VPC,
 		}));
 	} catch (error) {
 		console.warn('Prometheus metrics disabled — PROMETHEUS_* not configured in this env', {

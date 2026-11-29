@@ -1,6 +1,8 @@
 import type { Ai } from '@cloudflare/workers-types';
 
-import { envStore } from '../../utils/env';
+import { binding, EnvStore } from '../../utils/env';
+
+const env = EnvStore.define({ bindings: { AI: binding<Ai>() } });
 
 export interface IWorkersAiClient {
 	run(...args: Parameters<Ai['run']>): ReturnType<Ai['run']>;
@@ -22,5 +24,5 @@ export class WorkersAiClient implements IWorkersAiClient {
 /** Built fresh per call, same as `gates()` — the binding itself is cheap to wrap, nothing to
  *  isolate-cache. */
 export function workersAi(): WorkersAiClient {
-	return new WorkersAiClient(envStore().binding<Ai>('AI'));
+	return new WorkersAiClient(env.AI);
 }

@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { EnvStore } from './env';
+import { binding, EnvStore } from './env';
 
 const ORIGINAL_ENV = { ...process.env };
 
-const secrets = EnvStore.define(['MONITOR_RL_BYPASS', 'TURNSTILE_SECRET_KEY']);
+const env = EnvStore.define({
+	bindings: { DB: binding<{ prepare(): void }>() },
+	secrets: ['MONITOR_RL_BYPASS', 'TURNSTILE_SECRET_KEY'],
+	vars: ['AWS_REGION'],
+});
 
 beforeEach(() => {
 	EnvStore.resetForTests();
@@ -15,12 +19,23 @@ afterEach(() => {
 });
 
 describe('EnvStore.secret()', () => {
-	it('reads defined secrets through the typed store', async () => {
-		await EnvStore.resolve({ TURNSTILE_SECRET_KEY: { get: async () => 'store-secret' } });
-		expect(secrets.get('TURNSTILE_SECRET_KEY')).toBe('store-secret');
-		expect(secrets.getNull('MONITOR_RL_BYPASS')).toBeNull();
+	it('reads defined secrets, vars and bindings as typed properties', async () => {
+		const db = { prepare() {} };
+		await EnvStore.resolve({
+			AWS_REGION: 'eu-west-2',
+			DB: db,
+			TURNSTILE_SECRET_KEY: { get: async () => 'store-secret' },
+		});
+		expect(env.TURNSTILE_SECRET_KEY).toBe('store-secret');
+		expect(env.AWS_REGION).toBe('eu-west-2');
+		expect(env.DB).toBe(db);
+		expect(() => env.MONITOR_RL_BYPASS).toThrow('not configured');
 		// @ts-expect-error -- not a defined name
-		secrets.getNull('UNDEFINED_NAME');
+		void env.UNDEFINED_NAME;
+	});
+
+	it('refuses a name defined twice', () => {
+		expect(() => EnvStore.define({ secrets: ['A'], vars: ['A'] })).toThrow('defined twice');
 	});
 
 	it('resolves a Secrets Store binding ({ get() }) shape', async () => {
