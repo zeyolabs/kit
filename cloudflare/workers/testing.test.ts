@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { mockDurableObjectStorage } from './testing';
+import { mockDurableObjectStorage, mockQueue, mockR2Bucket } from './testing';
 
 describe('mockDurableObjectStorage', () => {
 	const storage = mockDurableObjectStorage();
@@ -100,5 +100,46 @@ describe('mockDurableObjectStorage', () => {
 		await storage.setAlarm(1000);
 		storage.reset();
 		await expect(storage.getAlarm()).resolves.toBeNull();
+	});
+});
+
+describe('mockR2Bucket', () => {
+	it('stores, reads, lists by prefix and deletes', async () => {
+		const bucket = mockR2Bucket();
+		await bucket.put('a/1.txt', 'one');
+		await bucket.put('a/2.txt', new TextEncoder().encode('two'));
+		await bucket.put('b/3.txt', 'three');
+
+		expect(new TextDecoder().decode(await (await bucket.get('a/1.txt'))!.arrayBuffer())).toBe(
+			'one'
+		);
+		expect((await bucket.head('a/2.txt'))?.size).toBe(3);
+		expect((await bucket.list({ prefix: 'a/' })).objects.map((o) => o.key)).toEqual([
+			'a/1.txt',
+			'a/2.txt',
+		]);
+
+		await bucket.delete(['a/1.txt', 'a/2.txt']);
+		expect(await bucket.get('a/1.txt')).toBeNull();
+		expect([...bucket.objects.keys()]).toEqual(['b/3.txt']);
+	});
+
+	it('throws on methods it does not implement', () => {
+		expect(() => mockR2Bucket().createMultipartUpload('k')).toThrow('not implemented');
+	});
+});
+
+describe('mockQueue', () => {
+	it('records sends and batches, keeping only the options given', async () => {
+		const queue = mockQueue<{ n: number }>();
+		await queue.send({ n: 1 }, { delaySeconds: 5 });
+		await queue.sendBatch([{ body: { n: 2 } }, { body: { n: 3 }, delaySeconds: 1 }]);
+
+		expect(queue.sent).toEqual([
+			{ body: { n: 1 }, delaySeconds: 5 },
+			{ body: { n: 2 } },
+			{ body: { n: 3 }, delaySeconds: 1 },
+		]);
+		expect(queue.batches).toEqual([[{ body: { n: 2 } }, { body: { n: 3 }, delaySeconds: 1 }]]);
 	});
 });
