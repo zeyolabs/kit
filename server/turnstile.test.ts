@@ -5,8 +5,8 @@ import { Turnstile } from './turnstile';
 
 afterEach(() => vi.unstubAllGlobals());
 
-function siteverify(success: boolean) {
-	const fetchMock = vi.fn(async () => Response.json({ success }));
+function siteverify(success: boolean, extra: Record<string, string> = {}) {
+	const fetchMock = vi.fn(async () => Response.json({ success, ...extra }));
 	vi.stubGlobal('fetch', fetchMock);
 	return fetchMock;
 }
@@ -41,6 +41,43 @@ describe('Turnstile.verify', () => {
 		expect(await Turnstile.verify('', null, secret)).toBe(false);
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(secret).not.toHaveBeenCalled();
+	});
+});
+
+describe('Turnstile.verify options', () => {
+	const answer = { action: 'signup', hostname: 'app.example.com' };
+
+	it('accepts a matching action and hostname', async () => {
+		siteverify(true, answer);
+		expect(await Turnstile.verify('tok', null, 's', answer)).toBe(true);
+	});
+
+	it('rejects a token minted for another action', async () => {
+		siteverify(true, { ...answer, action: 'login' });
+		expect(await Turnstile.verify('tok', null, 's', { action: 'signup' })).toBe(false);
+	});
+
+	it('rejects a token solved on another hostname', async () => {
+		siteverify(true, { ...answer, hostname: 'evil.example.com' });
+		expect(await Turnstile.verify('tok', null, 's', { hostname: 'app.example.com' })).toBe(false);
+	});
+
+	it('does not check what it was not given', async () => {
+		siteverify(true);
+		expect(await Turnstile.verify('tok', null, 's', {})).toBe(true);
+	});
+
+	it('is false for a token over maxTokenLength without a request', async () => {
+		const fetchMock = siteverify(true);
+		expect(await Turnstile.verify('x'.repeat(11), null, 's', { maxTokenLength: 10 })).toBe(false);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('passes an abort signal when timeoutMs is set', async () => {
+		const fetchMock = siteverify(true);
+		await Turnstile.verify('tok', null, 's', { timeoutMs: 5000 });
+		const init = (fetchMock.mock.calls[0] as unknown as [string, { signal?: AbortSignal }])[1];
+		expect(init.signal).toBeInstanceOf(AbortSignal);
 	});
 });
 
