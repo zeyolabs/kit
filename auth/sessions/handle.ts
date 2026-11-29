@@ -23,10 +23,8 @@ export type AuthLocals = AccountLocals & {
 
 export type AuthHandleOptions = {
 	/** Cloudflare Access in front of the app: return its config to require a valid Access JWT whose
-	 *  email matches the session user's, or `null` when the app is public. */
+	 *  email matches the session user's, or `null` to skip the check (public app, or localhost). */
 	access?: () => AccessConfig | null;
-	/** Local dev only (no Access JWT on localhost): the email Access would have vouched for. */
-	devAccessEmail?: () => null | string;
 	/** Reachable without a session. Default: the login page and `/auth/*` (the auth routes). */
 	publicPaths?: readonly string[];
 };
@@ -64,9 +62,7 @@ function createAuthHandle(options: AuthHandleOptions = {}): Handle {
 		locals.account = null;
 		locals.membership = null;
 
-		const devEmail = options.devAccessEmail?.() ?? null;
-		const access = devEmail ? null : (options.access?.() ?? null);
-		if (devEmail) locals.accessEmail = devEmail;
+		const access = options.access?.() ?? null;
 		if (access) {
 			const jwt = event.request.headers.get(ACCESS_JWT_HEADER);
 			if (!jwt) return new Response('Forbidden', { status: 403 });
