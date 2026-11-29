@@ -2,8 +2,6 @@ import type { RequestEvent } from '@sveltejs/kit';
 
 import { redirect } from '@sveltejs/kit';
 
-import { TurnstileClient } from '../cloudflare/turnstile/client';
-import { envStore } from '../utils/env';
 import { AccountService } from './accounts/accounts';
 import { Auth } from './config';
 import { Login } from './login';
@@ -28,11 +26,7 @@ function loginLoad(event: LoadEvent) {
 		next,
 		sent: params.has('sent'),
 		token,
-		turnstileSiteKey: turnstile
-			? new TurnstileClient(envStore(), turnstile.secretName, turnstile.siteKeyName).siteKey(
-					event.url.hostname
-				)
-			: null,
+		turnstileSiteKey: turnstile?.().siteKey() ?? null,
 	};
 }
 

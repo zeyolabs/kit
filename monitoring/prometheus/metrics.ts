@@ -1,13 +1,18 @@
 import type { Handle } from '@sveltejs/kit/hooks';
 
 import type { WorkerMiddleware } from '../../cloudflare/workers';
-import type { EnvStore } from '../../utils/env';
 
 import { runWithContext } from '../../cloudflare/context';
 // Workers analog of rust-common's RequestMetrics/track_metrics — pushes rather than scrapes.
 import { waitUntil } from '../../cloudflare/wait-until';
-import { envStore } from '../../utils/env';
+import { binding, EnvStore } from '../../utils/env';
 import { count, gauge, type IPrometheusClient, PrometheusClient } from './client';
+
+const env = EnvStore.define({
+	bindings: { PROMETHEUS_VPC: binding<Fetcher>() },
+	secrets: ['PROMETHEUS_PASSWORD'],
+	vars: ['PROMETHEUS_USER'],
+});
 
 /** Does nothing — the fallback `client()` returns when `PROMETHEUS_*` isn't configured in this
  *  env, so a caller expecting "swallow-and-log" fire-and-forget metrics (see `pushAndForget`'s own
@@ -32,11 +37,10 @@ let instance: IPrometheusClient | null = null;
 function client(): IPrometheusClient {
 	if (instance) return instance;
 	try {
-		const env = envStore();
 		return (instance = new PrometheusClient({
-			password: env.secret('PROMETHEUS_PASSWORD'),
-			user: env.string('PROMETHEUS_USER'),
-			vpc: env.vpc('PROMETHEUS_VPC'),
+			password: env.PROMETHEUS_PASSWORD,
+			user: env.PROMETHEUS_USER,
+			vpc: env.PROMETHEUS_VPC,
 		}));
 	} catch (error) {
 		console.warn('Prometheus metrics disabled — PROMETHEUS_* not configured in this env', {
@@ -135,12 +139,7 @@ export const Metrics = {
 
 	/** For a `TickingDurableObject.onTick()` implementation (`.../workers/ticking-do`) that wants
 	 *  to push `platform_do_tick_runs_total`/`platform_do_tick_last_run_timestamp_ms`. */
-	TickingDO(service: string, env: EnvStore): { onTick(outcome: 'error' | 'ok'): void } {
-		const client = new PrometheusClient({
-			password: env.secret('PROMETHEUS_PASSWORD'),
-			user: env.string('PROMETHEUS_USER'),
-			vpc: env.vpc('PROMETHEUS_VPC'),
-		});
+	TickingDO(service: string, client: IPrometheusClient): { onTick(outcome: 'error' | 'ok'): void } {
 		return {
 			onTick(outcome) {
 				client.pushAndForget(count('platform_do_tick_runs_total', 1, { outcome, service }));

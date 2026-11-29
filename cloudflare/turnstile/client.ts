@@ -1,48 +1,36 @@
-import type { EnvStore } from '../../utils/env';
-
 import { verifyTurnstile } from '../../server/turnstile';
 
-/** Cloudflare's dummy secret: verifies the test widget's tokens only. */
-const TEST_SECRET_KEY = '1x0000000000000000000000000000000AA';
-
-/** Cloudflare's dummy site key: the widget always passes. */
-const TEST_SITE_KEY = '1x00000000000000000000AA';
-
-const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/;
-
 export interface ITurnstileClient {
-	/** The widget's site key for this host: the app's, or the test key on loopback. */
-	siteKey(hostname: string): string;
-	/** True only when siteverify accepts the token. An empty token is false without a request. */
-	verify(check: { hostname: string; ip: null | string; token: string }): Promise<boolean>;
+	/** The widget's public site key. */
+	siteKey(): string;
+	/** True only when the token verifies. An empty token is false without a request. */
+	verify(check: { ip: null | string; token: string }): Promise<boolean>;
 }
 
-/**
- * Cloudflare's Turnstile siteverify API. The widget's secret and site key come from the env store by
- * name. On loopback hosts the test key pair stands in, so local dev needs no real widget.
- */
+/** Cloudflare's Turnstile siteverify API. */
 export class TurnstileClient implements ITurnstileClient {
-	constructor(
-		private readonly env: EnvStore,
-		private readonly secretName: string,
-		private readonly siteKeyName: string
-	) {}
+	constructor(private readonly keys: { secret: string; siteKey: string }) {}
 
-	siteKey(hostname: string): string {
-		return LOOPBACK.test(hostname) ? TEST_SITE_KEY : this.env.string(this.siteKeyName);
+	siteKey(): string {
+		return this.keys.siteKey;
 	}
 
-	async verify({
-		hostname,
-		ip,
-		token,
-	}: {
-		hostname: string;
-		ip: null | string;
-		token: string;
-	}): Promise<boolean> {
+	async verify({ ip, token }: { ip: null | string; token: string }): Promise<boolean> {
 		if (!token) return false;
-		const secret = LOOPBACK.test(hostname) ? TEST_SECRET_KEY : this.env.secret(this.secretName);
-		return verifyTurnstile(token, ip, secret);
+		return verifyTurnstile(token, ip, this.keys.secret);
+	}
+}
+
+/** Cloudflare's test site key: the widget always passes, so local dev needs no real widget. */
+const TEST_SITE_KEY = '1x00000000000000000000AA';
+
+/** For local dev: renders Cloudflare's always-pass test widget and accepts any non-empty token. */
+export class DevTurnstileClient implements ITurnstileClient {
+	siteKey(): string {
+		return TEST_SITE_KEY;
+	}
+
+	verify({ token }: { ip: null | string; token: string }): Promise<boolean> {
+		return Promise.resolve(Boolean(token));
 	}
 }

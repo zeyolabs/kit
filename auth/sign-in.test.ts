@@ -131,7 +131,6 @@ describe('requesting a sign-in link', () => {
 	const request = (over: Partial<Parameters<SignInService['requestLink']>[0]> = {}) => ({
 		accessEmail: null,
 		email: 'ada@example.com',
-		hostname: 'app.example.com',
 		ip: '203.0.113.7',
 		next: '/',
 		origin: 'https://app.example.com',
@@ -147,9 +146,7 @@ describe('requesting a sign-in link', () => {
 	it('asks Turnstile first, with the host, address and token', async () => {
 		const turnstile = new FakeTurnstileClient();
 		await new SignInService(db, turnstile).requestLink(request());
-		expect(turnstile.checks).toEqual([
-			{ hostname: 'app.example.com', ip: '203.0.113.7', token: 'tok' },
-		]);
+		expect(turnstile.checks).toEqual([{ ip: '203.0.113.7', token: 'tok' }]);
 		expect(mail.sent).toHaveLength(1);
 	});
 

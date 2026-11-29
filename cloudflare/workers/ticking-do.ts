@@ -18,7 +18,7 @@ const TICK_IN_PROGRESS_KEY = 'tickInProgress';
  *   protected readonly service = 'my-worker';
  *   protected async tick(): Promise<void> { ... }
  *   protected async onTick(outcome: 'error' | 'ok'): Promise<void> {
- *     Metrics.TickingDO(this.service, envStore()).onTick(outcome);
+ *     Metrics.TickingDO(this.service, this.prometheus).onTick(outcome);
  *   }
  * }
  * ```

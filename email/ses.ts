@@ -1,7 +1,5 @@
 import { AwsClient } from 'aws4fetch';
 
-import type { EnvStore } from '../utils/env';
-
 import { mailbox } from './address';
 import { BaseMailClient, type EmailAttachment, type MailClientOptions, type Message } from './base';
 
@@ -26,9 +24,12 @@ export class SesRetryableError extends Error {
 
 const RETRYABLE_MESSAGE = /throttl|rate exceeded|maximum sending rate/i;
 
+/** An IAM key allowed `ses:SendEmail` and `ses:SendBulkEmail`. */
+export type SesCredentials = { accessKeyId: string; region: string; secretAccessKey: string };
+
 export class SESMailClient extends BaseMailClient {
 	constructor(
-		private readonly env: EnvStore,
+		private readonly credentials: SesCredentials,
 		options?: MailClientOptions
 	) {
 		super(options);
@@ -74,14 +75,14 @@ export class SESMailClient extends BaseMailClient {
 	}
 
 	private async request(path: string, payload: unknown): Promise<unknown> {
-		const region = this.env.string('AWS_REGION');
+		const { accessKeyId, region, secretAccessKey } = this.credentials;
 		const aws = new AwsClient({
-			accessKeyId: this.env.string('AWS_ACCESS_KEY_ID'),
+			accessKeyId,
 			region,
 			// The caller decides when to retry (SesRetryableError); aws4fetch's own backoff would
 			// hold a Worker request for seconds.
 			retries: 0,
-			secretAccessKey: this.env.secret('AWS_SECRET_ACCESS_KEY'),
+			secretAccessKey,
 			service: 'ses',
 		});
 		const response = await aws.fetch(`https://email.${region}.amazonaws.com/v2/email/${path}`, {

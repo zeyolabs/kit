@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { EnvStore } from './env';
+import { binding, EnvStore } from './env';
 
 const ORIGINAL_ENV = { ...process.env };
-const SECRETS = { bypass: 'MONITOR_RL_BYPASS', turnstile: 'TURNSTILE_SECRET_KEY' };
+
+const env = EnvStore.define({
+	bindings: { DB: binding<{ prepare(): void }>() },
+	secrets: ['MONITOR_RL_BYPASS', 'TURNSTILE_SECRET_KEY'],
+	vars: ['AWS_REGION'],
+});
 
 beforeEach(() => {
 	EnvStore.resetForTests();
-	EnvStore.configure(SECRETS);
 });
 
 afterEach(() => {
@@ -15,6 +19,37 @@ afterEach(() => {
 });
 
 describe('EnvStore.secret()', () => {
+	it('reads defined secrets, vars and bindings as typed properties', async () => {
+		const db = { prepare() {} };
+		await EnvStore.resolve({
+			AWS_REGION: 'eu-west-2',
+			DB: db,
+			TURNSTILE_SECRET_KEY: { get: async () => 'store-secret' },
+		});
+		expect(env.TURNSTILE_SECRET_KEY).toBe('store-secret');
+		expect(env.AWS_REGION).toBe('eu-west-2');
+		expect(env.DB).toBe(db);
+		expect(() => env.MONITOR_RL_BYPASS).toThrow('not configured');
+		// @ts-expect-error -- not a defined name
+		void env.UNDEFINED_NAME;
+	});
+
+	it('extends a base env with more names, keeping the base typed', async () => {
+		const app = env.extend({ bindings: { IMAGES: binding<{ put(): void }>() }, vars: ['ORIGIN'] });
+		const images = { put() {} };
+		await EnvStore.resolve({ AWS_REGION: 'eu-west-2', IMAGES: images, ORIGIN: 'https://a.com' });
+		expect(app.AWS_REGION).toBe('eu-west-2');
+		expect(app.ORIGIN).toBe('https://a.com');
+		expect(app.IMAGES).toBe(images);
+		expect(() => env.extend({ vars: ['AWS_REGION'] })).toThrow('defined twice');
+		// @ts-expect-error -- the base env doesn't get the extension's names
+		void env.ORIGIN;
+	});
+
+	it('refuses a name defined twice', () => {
+		expect(() => EnvStore.define({ secrets: ['A'], vars: ['A'] })).toThrow('defined twice');
+	});
+
 	it('resolves a Secrets Store binding ({ get() }) shape', async () => {
 		await EnvStore.resolve({ TURNSTILE_SECRET_KEY: { get: async () => 'store-secret' } });
 		expect(EnvStore.current().secret('TURNSTILE_SECRET_KEY')).toBe('store-secret');

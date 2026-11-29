@@ -1,5 +1,31 @@
-/** Secrets Store binding names by role, e.g. `{ stripe: 'STRIPE_SECRET_KEY' }`. */
-export type CloudflareSecrets = Readonly<Record<string, string>>;
+declare const bindingType: unique symbol;
+/** A binding's type in `EnvStore.define`: `{ DB: binding<D1Database>() }`. */
+export type Binding<T> = { readonly [bindingType]: T };
+export const binding = <T>(): Binding<T> => ({}) as Binding<T>;
+
+type EnvSpec<S extends string, V extends string, B extends Record<string, Binding<unknown>>> = {
+	bindings?: B;
+	/** Secrets Store bindings: fetched by `resolve()`. */
+	secrets?: readonly S[];
+	/** Plain `vars`. */
+	vars?: readonly V[];
+};
+
+type Props<S extends string, V extends string, B extends Record<string, Binding<unknown>>> = {
+	readonly [K in keyof B]: B[K] extends Binding<infer T> ? T : never;
+} & { readonly [K in S | V]: string };
+
+/** One property per defined name: secrets and vars as strings, bindings as their own type. */
+export type DefinedEnv<Base> = Base & {
+	/** This env plus more names, e.g. an app building on its core package's env. */
+	extend<
+		const S extends string = never,
+		const V extends string = never,
+		B extends Record<string, Binding<unknown>> = Record<never, Binding<unknown>>,
+	>(
+		spec: EnvSpec<S, V, B>
+	): DefinedEnv<Base & Props<S, V, B>>;
+};
 
 /** Config vars (`vars` in wrangler.jsonc) AND secrets (Secrets Store bindings in prod, plain
  *  strings in local `.dev.vars`/`.env`) — one store for both. Construct directly in tests
@@ -7,19 +33,26 @@ export type CloudflareSecrets = Readonly<Record<string, string>>;
  *  sync. Production gets the one real instance via `resolve()`/`envStore()` below. */
 export class EnvStore {
 	private static instance: EnvStore | null = null;
-	private static secretNames: ReadonlySet<string> = new Set();
+	private static readonly secretNames = new Set<string>();
 
 	private readonly secrets: Record<string, string> = {};
 
 	constructor(private readonly env: Record<string, unknown>) {}
 
-	static configure(secrets: CloudflareSecrets): void {
-		EnvStore.secretNames = new Set(Object.values(secrets));
-	}
-
 	static current(): EnvStore {
 		if (!EnvStore.instance) throw new Error('EnvStore.resolve() has not run yet');
 		return EnvStore.instance;
+	}
+
+	/** The env a package reads, typed by name. Call at module scope in a module the entry point
+	 *  (hooks, Worker) imports: `resolve()` fetches only defined secrets, on the first request.
+	 *  Properties read the resolved store on access, so read them inside handlers. */
+	static define<
+		const S extends string = never,
+		const V extends string = never,
+		B extends Record<string, Binding<unknown>> = Record<never, Binding<unknown>>,
+	>(spec: EnvSpec<S, V, B>): DefinedEnv<Props<S, V, B>> {
+		return EnvStore.build({}, spec) as DefinedEnv<Props<S, V, B>>;
 	}
 
 	/** Test-only: clears the cached instance so the next `resolve()` call rebuilds against
@@ -27,7 +60,6 @@ export class EnvStore {
 	 *  for its whole lifetime; only a test process resolving many different envs does. */
 	static resetForTests(): void {
 		EnvStore.instance = null;
-		EnvStore.secretNames = new Set();
 	}
 
 	/** Builds the one real instance for this isolate — idempotent. Called from `runWithContext`,
@@ -41,8 +73,7 @@ export class EnvStore {
 	 *  this scan (#1262) instead excluded every real secret too and broke them all in prod (reverted
 	 *  in #1263). Filtering by name is the only signal that's actually reliable, and as a side
 	 *  effect it also means `.get()` is never called on a Service/VPC binding, so it stops causing a
-	 *  spurious cross-worker RPC exception log too. The names come from the app's
-	 *  `EnvStore.configure(...)`; this package stays account-agnostic.
+	 *  spurious cross-worker RPC exception log too. The names come from `EnvStore.define(...)`.
 	 *
 	 *  Local resolution is unreliable in two distinct ways (see the wiki): `.get()` can throw (an
 	 *  unseeded binding), or it can resolve cleanly to something that isn't a real secret at all —
@@ -81,6 +112,29 @@ export class EnvStore {
 		EnvStore.instance = instance;
 	}
 
+	private static build(
+		base: object,
+		spec: EnvSpec<string, string, Record<string, Binding<unknown>>>
+	): object {
+		const { extend: _, ...names } = Object.getOwnPropertyDescriptors(base);
+		const env = Object.defineProperties({}, names);
+		const add = (name: string, read: (store: EnvStore) => unknown) => {
+			if (name in env) throw new Error(`EnvStore.define: "${name}" is defined twice`);
+			Object.defineProperty(env, name, { enumerable: true, get: () => read(EnvStore.current()) });
+		};
+		for (const name of spec.secrets ?? []) {
+			EnvStore.secretNames.add(name);
+			add(name, (store) => store.secret(name));
+		}
+		for (const name of spec.vars ?? []) add(name, (store) => store.string(name));
+		for (const name of Object.keys(spec.bindings ?? {})) add(name, (store) => store.binding(name));
+		Object.defineProperty(env, 'extend', {
+			value: (more: EnvSpec<string, string, Record<string, Binding<unknown>>>) =>
+				EnvStore.build(env, more),
+		});
+		return env;
+	}
+
 	/** Any other raw binding (Workers AI, R2, a Durable Object namespace, …) that isn't a plain
 	 *  var/VPC-fetch-shaped/secret — just existence-checked, then handed back as `T`. */
 	binding<T>(name: string): T {
@@ -105,10 +159,8 @@ export class EnvStore {
 		return parsed;
 	}
 
-	/** A secret — a Secrets Store binding in prod (resolved once in `resolve()` for names in
-	 *  `SECRET_STORE_BINDING_NAMES`), or a plain string in local `.dev.vars`/`.env`. A name missing
-	 *  from that set just fails loudly here at first call instead of at compile time, same tradeoff
-	 *  `string()` already makes. */
+	/** A secret: a Secrets Store binding in prod (resolved in `resolve()` when its name was
+	 *  defined), or a plain string locally. Prefer the typed env from `define`. */
 	secret(name: string): string {
 		const resolved = this.secrets[name];
 		if (resolved != null) return resolved;

@@ -21,7 +21,6 @@ export type EmailLinkRequest = {
 	/** The Access identity the visitor already has, if the app sits behind Access. */
 	accessEmail: null | string;
 	email: unknown;
-	hostname: string;
 	ip: null | string;
 	next: string;
 	/** The site's origin, for the link in the email. */
@@ -218,7 +217,6 @@ export class SignInService {
 	async requestLink(input: EmailLinkRequest): Promise<{ error: LoginError | null; sent: boolean }> {
 		if (this.turnstile) {
 			const human = await this.turnstile.verify({
-				hostname: input.hostname,
 				ip: input.ip,
 				token: input.turnstileToken,
 			});
