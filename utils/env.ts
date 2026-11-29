@@ -1,5 +1,9 @@
-/** Secrets Store binding names by role, e.g. `{ stripe: 'STRIPE_SECRET_KEY' }`. */
-export type CloudflareSecrets = Readonly<Record<string, string>>;
+/** Secrets typed to the names a package defined; reads the isolate's resolved `EnvStore`. */
+export type Secrets<Name extends string> = {
+	get(name: Name): string;
+	/** `null` instead of throwing when unset in this env. */
+	getNull(name: Name): null | string;
+};
 
 /** Config vars (`vars` in wrangler.jsonc) AND secrets (Secrets Store bindings in prod, plain
  *  strings in local `.dev.vars`/`.env`) — one store for both. Construct directly in tests
@@ -7,19 +11,25 @@ export type CloudflareSecrets = Readonly<Record<string, string>>;
  *  sync. Production gets the one real instance via `resolve()`/`envStore()` below. */
 export class EnvStore {
 	private static instance: EnvStore | null = null;
-	private static secretNames: ReadonlySet<string> = new Set();
+	private static readonly secretNames = new Set<string>();
 
 	private readonly secrets: Record<string, string> = {};
 
 	constructor(private readonly env: Record<string, unknown>) {}
 
-	static configure(secrets: CloudflareSecrets): void {
-		EnvStore.secretNames = new Set(Object.values(secrets));
-	}
-
 	static current(): EnvStore {
 		if (!EnvStore.instance) throw new Error('EnvStore.resolve() has not run yet');
 		return EnvStore.instance;
+	}
+
+	/** Names the Secrets Store bindings a package reads, at module scope in a module the entry point
+	 *  (hooks, Worker) imports: `resolve()` fetches only defined names, and runs on the first request. */
+	static define<const Name extends string>(names: readonly Name[]): Secrets<Name> {
+		for (const name of names) EnvStore.secretNames.add(name);
+		return {
+			get: (name) => EnvStore.current().secret(name),
+			getNull: (name) => EnvStore.current().secretNull(name),
+		};
 	}
 
 	/** Test-only: clears the cached instance so the next `resolve()` call rebuilds against
@@ -27,7 +37,6 @@ export class EnvStore {
 	 *  for its whole lifetime; only a test process resolving many different envs does. */
 	static resetForTests(): void {
 		EnvStore.instance = null;
-		EnvStore.secretNames = new Set();
 	}
 
 	/** Builds the one real instance for this isolate — idempotent. Called from `runWithContext`,
@@ -41,8 +50,7 @@ export class EnvStore {
 	 *  this scan (#1262) instead excluded every real secret too and broke them all in prod (reverted
 	 *  in #1263). Filtering by name is the only signal that's actually reliable, and as a side
 	 *  effect it also means `.get()` is never called on a Service/VPC binding, so it stops causing a
-	 *  spurious cross-worker RPC exception log too. The names come from the app's
-	 *  `EnvStore.configure(...)`; this package stays account-agnostic.
+	 *  spurious cross-worker RPC exception log too. The names come from `EnvStore.define(...)`.
 	 *
 	 *  Local resolution is unreliable in two distinct ways (see the wiki): `.get()` can throw (an
 	 *  unseeded binding), or it can resolve cleanly to something that isn't a real secret at all —
@@ -105,10 +113,8 @@ export class EnvStore {
 		return parsed;
 	}
 
-	/** A secret — a Secrets Store binding in prod (resolved once in `resolve()` for names in
-	 *  `SECRET_STORE_BINDING_NAMES`), or a plain string in local `.dev.vars`/`.env`. A name missing
-	 *  from that set just fails loudly here at first call instead of at compile time, same tradeoff
-	 *  `string()` already makes. */
+	/** A secret: a Secrets Store binding in prod (resolved in `resolve()` when its name was
+	 *  defined), or a plain string locally. Prefer the typed `Secrets` from `define`. */
 	secret(name: string): string {
 		const resolved = this.secrets[name];
 		if (resolved != null) return resolved;

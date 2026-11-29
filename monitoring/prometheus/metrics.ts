@@ -5,8 +5,10 @@ import type { WorkerMiddleware } from '../../cloudflare/workers';
 import { runWithContext } from '../../cloudflare/context';
 // Workers analog of rust-common's RequestMetrics/track_metrics — pushes rather than scrapes.
 import { waitUntil } from '../../cloudflare/wait-until';
-import { envStore } from '../../utils/env';
+import { EnvStore, envStore } from '../../utils/env';
 import { count, gauge, type IPrometheusClient, PrometheusClient } from './client';
+
+const secrets = EnvStore.define(['PROMETHEUS_PASSWORD']);
 
 /** Does nothing — the fallback `client()` returns when `PROMETHEUS_*` isn't configured in this
  *  env, so a caller expecting "swallow-and-log" fire-and-forget metrics (see `pushAndForget`'s own
@@ -33,7 +35,7 @@ function client(): IPrometheusClient {
 	try {
 		const env = envStore();
 		return (instance = new PrometheusClient({
-			password: env.secret('PROMETHEUS_PASSWORD'),
+			password: secrets.get('PROMETHEUS_PASSWORD'),
 			user: env.string('PROMETHEUS_USER'),
 			vpc: env.vpc('PROMETHEUS_VPC'),
 		}));

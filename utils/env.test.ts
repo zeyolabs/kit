@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EnvStore } from './env';
 
 const ORIGINAL_ENV = { ...process.env };
-const SECRETS = { bypass: 'MONITOR_RL_BYPASS', turnstile: 'TURNSTILE_SECRET_KEY' };
+
+const secrets = EnvStore.define(['MONITOR_RL_BYPASS', 'TURNSTILE_SECRET_KEY']);
 
 beforeEach(() => {
 	EnvStore.resetForTests();
-	EnvStore.configure(SECRETS);
 });
 
 afterEach(() => {
@@ -15,6 +15,14 @@ afterEach(() => {
 });
 
 describe('EnvStore.secret()', () => {
+	it('reads defined secrets through the typed store', async () => {
+		await EnvStore.resolve({ TURNSTILE_SECRET_KEY: { get: async () => 'store-secret' } });
+		expect(secrets.get('TURNSTILE_SECRET_KEY')).toBe('store-secret');
+		expect(secrets.getNull('MONITOR_RL_BYPASS')).toBeNull();
+		// @ts-expect-error -- not a defined name
+		secrets.getNull('UNDEFINED_NAME');
+	});
+
 	it('resolves a Secrets Store binding ({ get() }) shape', async () => {
 		await EnvStore.resolve({ TURNSTILE_SECRET_KEY: { get: async () => 'store-secret' } });
 		expect(EnvStore.current().secret('TURNSTILE_SECRET_KEY')).toBe('store-secret');

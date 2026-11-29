@@ -21,8 +21,9 @@ own `CLAUDE.md` holds only what is specific to it.
 
 - Bindings are ambient: `hooks.server.ts` wraps each request in `runWithContext`, so server code reads
   `getDb()`, `env()` and `envStore()`. Never thread `platform.env` or import `event.platform`.
-- Secrets Store bindings are listed once in `Secrets` (`core/secrets.ts`, a `CloudflareSecrets`), and
-  every entry point calls `EnvStore.configure(Secrets)` at module scope.
+- Secrets Store bindings are listed once per package: `export const secrets = EnvStore.define([...])`
+  in `secrets.ts`, imported by the entry point (hooks, Worker) so `resolve()` sees the names. Read
+  them with `secrets.get('NAME')`, typed to that list.
 - Secrets never go in the repo: `.env` locally, the Secrets Store in production.
 
 ## SvelteKit 3
