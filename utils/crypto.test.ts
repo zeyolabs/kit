@@ -60,3 +60,47 @@ describe('Crypto.hashSecret / verifySecret', () => {
 		);
 	});
 });
+
+describe('Crypto.signJwt', () => {
+	const fromBase64Url = (s: string) =>
+		Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+	it('signs a compact RS256 JWT that verifies with the public key', async () => {
+		const pair = await crypto.subtle.generateKey(
+			{
+				hash: 'SHA-256',
+				modulusLength: 2048,
+				name: 'RSASSA-PKCS1-v1_5',
+				publicExponent: new Uint8Array([1, 0, 1]),
+			},
+			true,
+			['sign', 'verify']
+		);
+		const jwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
+		const key = await Crypto.importRs256Key(btoa(JSON.stringify(jwk)));
+
+		const jwt = await Crypto.signJwt(key, { header: { kid: 'k' }, payload: { sub: 'x' } });
+		const [header, payload, signature] = jwt.split('.');
+
+		expect(JSON.parse(new TextDecoder().decode(fromBase64Url(header)))).toEqual({
+			alg: 'RS256',
+			kid: 'k',
+		});
+		expect(JSON.parse(new TextDecoder().decode(fromBase64Url(payload)))).toEqual({ sub: 'x' });
+		expect(
+			await crypto.subtle.verify(
+				'RSASSA-PKCS1-v1_5',
+				pair.publicKey,
+				fromBase64Url(signature),
+				new TextEncoder().encode(`${header}.${payload}`)
+			)
+		).toBe(true);
+	});
+});
+
+describe('Crypto.base64Url', () => {
+	it('is URL-safe and unpadded', () => {
+		expect(Crypto.base64Url(new Uint8Array([251, 255, 254]))).toBe('-__-');
+		expect(Crypto.base64Url('a')).toBe('YQ');
+	});
+});

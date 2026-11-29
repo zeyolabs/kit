@@ -1,3 +1,5 @@
+import { Crypto } from '../../utils/crypto';
+
 export interface IStreamClient {
 	/** Iframe player URL for one video, signed. Call only after checking the viewer may watch it. */
 	playerUrl(uid: string, options?: { ttlSeconds?: number }): Promise<string>;
@@ -14,14 +16,6 @@ export type StreamConfig = {
 
 const DEFAULT_TTL_SECONDS = 4 * 60 * 60;
 const VIDEO_UID = /^[0-9a-f]{32}$/;
-
-const base64Url = (bytes: ArrayBuffer | Uint8Array) =>
-	btoa(String.fromCharCode(...new Uint8Array(bytes)))
-		.replace(/\+/g, '-')
-		.replace(/\//g, '_')
-		.replace(/=+$/, '');
-
-const encodeJson = (value: unknown) => base64Url(new TextEncoder().encode(JSON.stringify(value)));
 
 /**
  * Cloudflare Stream videos that require signed URLs. Tokens are signed here with the private key,
@@ -45,28 +39,10 @@ export class StreamClient implements IStreamClient {
 	async token(uid: string, ttlSeconds = DEFAULT_TTL_SECONDS): Promise<string> {
 		if (!VIDEO_UID.test(uid)) throw new RangeError(`bad Stream video uid ${uid}`);
 		const { keyId } = this.config;
-		const header = encodeJson({ alg: 'RS256', kid: keyId });
-		const payload = encodeJson({
-			exp: Math.floor(this.now() / 1000) + ttlSeconds,
-			kid: keyId,
-			sub: uid,
+		this.key ??= Crypto.importRs256Key(this.config.signingKey);
+		return Crypto.signJwt(await this.key, {
+			header: { kid: keyId },
+			payload: { exp: Math.floor(this.now() / 1000) + ttlSeconds, kid: keyId, sub: uid },
 		});
-		const signature = await crypto.subtle.sign(
-			'RSASSA-PKCS1-v1_5',
-			await this.signingKey(),
-			new TextEncoder().encode(`${header}.${payload}`)
-		);
-		return `${header}.${payload}.${base64Url(signature)}`;
-	}
-
-	private signingKey(): Promise<CryptoKey> {
-		this.key ??= crypto.subtle.importKey(
-			'jwk',
-			JSON.parse(atob(this.config.signingKey)),
-			{ hash: 'SHA-256', name: 'RSASSA-PKCS1-v1_5' },
-			false,
-			['sign']
-		);
-		return this.key;
 	}
 }
