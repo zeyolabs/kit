@@ -24,6 +24,12 @@ export class SesRetryableError extends Error {
 
 const RETRYABLE_MESSAGE = /throttl|rate exceeded|maximum sending rate/i;
 
+// Per-entry statuses SES documents as transient.
+const RETRYABLE_ENTRY_STATUSES = new Set(['ACCOUNT_THROTTLED', 'TRANSIENT_FAILURE']);
+
+/** A `sendBulk` entry worth sending again later. */
+export const isRetryableEntry = (result: BulkResult) => RETRYABLE_ENTRY_STATUSES.has(result.status);
+
 /** An IAM key allowed `ses:SendEmail` and `ses:SendBulkEmail`. */
 export type SesCredentials = { accessKeyId: string; region: string; secretAccessKey: string };
 

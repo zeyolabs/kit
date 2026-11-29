@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SES_BULK_LIMIT, SESMailClient, SesRetryableError } from './ses';
+import { isRetryableEntry, SES_BULK_LIMIT, SESMailClient, SesRetryableError } from './ses';
 
 const log = { error: vi.fn(async () => undefined) };
 const client = () =>
@@ -162,5 +162,14 @@ describe('SESMailClient.sendBulk', () => {
 		const rejected = client().sendBulk(message);
 		await expect(rejected).rejects.toThrow('Template content is invalid.');
 		await expect(rejected).rejects.not.toBeInstanceOf(SesRetryableError);
+	});
+});
+
+describe('isRetryableEntry', () => {
+	it('is true only for the statuses SES documents as transient', () => {
+		expect(isRetryableEntry({ status: 'ACCOUNT_THROTTLED' })).toBe(true);
+		expect(isRetryableEntry({ status: 'TRANSIENT_FAILURE' })).toBe(true);
+		expect(isRetryableEntry({ status: 'SUCCESS' })).toBe(false);
+		expect(isRetryableEntry({ error: 'bad address', status: 'MESSAGE_REJECTED' })).toBe(false);
 	});
 });

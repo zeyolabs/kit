@@ -48,8 +48,9 @@ export type HttpMiddleware<Env> = (
 	c: WorkerContext<Env>,
 	next: () => Promise<Response>
 ) => Promise<Response>;
-export type QueueHandler<Env> = (
-	batch: MessageBatch<unknown>,
+/** `Body` types the messages; the router can't check it, so it's the producer's contract. */
+export type QueueHandler<Env, Body = unknown> = (
+	batch: MessageBatch<Body>,
 	env: Env,
 	executionCtx: ExecutionContext
 ) => Promise<void>;
@@ -270,8 +271,10 @@ export class WorkerRouter<Env extends object> {
 	}
 
 	/** Several names share one handler, e.g. a queue and its staging twin. */
-	queue(name: string | string[], handler: QueueHandler<Env>): this {
-		for (const queueName of [name].flat()) this.queueHandlers.set(queueName, handler);
+	queue<Body>(name: string | string[], handler: QueueHandler<Env, Body>): this {
+		for (const queueName of [name].flat()) {
+			this.queueHandlers.set(queueName, handler as QueueHandler<Env>);
+		}
 		return this;
 	}
 
