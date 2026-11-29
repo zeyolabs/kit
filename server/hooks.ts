@@ -1,6 +1,8 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
 
+import { runWithContext } from '../cloudflare/context';
 import { waitUntil } from '../cloudflare/wait-until';
+import { workersEnv } from '../cloudflare/workers-env';
 import { isMalformedFormRequest, logRemoteValidation } from './remote-functions';
 
 /** A public page worth keeping in Cloudflare's cache: an exact path, or everything under a prefix. */
@@ -18,10 +20,15 @@ function cacheTtl(rules: readonly PageCacheRule[], pathname: string): null | num
 
 /**
  * The server hooks every app shares. `handleError` is
- * `AppHooks.serverErrors(Sentry.handleErrorWithSentry(AppHooks.logError))`, and `securityHeaders`
- * goes last in the `handle` sequence.
+ * `AppHooks.serverErrors(Sentry.handleErrorWithSentry(AppHooks.logError))`; `context` goes right
+ * after Sentry in the `handle` sequence and `securityHeaders` last.
  */
 export const AppHooks = {
+	/** Runs the request in kit's context: resolves the env on an isolate's first request (so
+	 *  `env.SECRET` and `getDb()` work), before any handle that reads a secret or the database. */
+	context: (async ({ event, resolve }) =>
+		runWithContext(await workersEnv(), () => resolve(event))) satisfies Handle,
+
 	/** Logs to the console too, so Workers Logs have the error when Sentry's quota is spent. */
 	logError: (({ error, event }) => {
 		console.error(`${event.request.method} ${event.url.pathname}`, error);

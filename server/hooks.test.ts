@@ -5,6 +5,7 @@ vi.mock('./logger', () => ({ logger: { error: vi.fn() } }));
 
 const { AppHooks } = await import('./hooks');
 const { logger } = await import('./logger');
+const { currentContext } = await import('../cloudflare/context');
 
 type ErrorInput = Parameters<ReturnType<typeof AppHooks.serverErrors>>[0];
 type HandleInput = Parameters<ReturnType<typeof AppHooks.securityHeaders>>[0];
@@ -12,6 +13,19 @@ type HandleInput = Parameters<ReturnType<typeof AppHooks.securityHeaders>>[0];
 const request = new Request('https://app.test/_app/remote/abc/getThing');
 const errorInput = (fields: Record<string, unknown>) =>
 	({ event: { request, url: new URL(request.url) }, ...fields }) as unknown as ErrorInput;
+
+describe('AppHooks.context', () => {
+	it("resolves the request inside kit's context", async () => {
+		const response = await AppHooks.context({
+			event: {},
+			resolve: async () => {
+				expect(currentContext()).toBeDefined();
+				return new Response('ok');
+			},
+		} as never);
+		expect(await response.text()).toBe('ok');
+	});
+});
 
 describe('AppHooks.serverErrors', () => {
 	const report = vi.fn();
