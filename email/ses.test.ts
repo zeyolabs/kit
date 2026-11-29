@@ -22,10 +22,11 @@ function respond(status: number, body: unknown) {
 
 type SesBody = {
 	BulkEmailEntries?: unknown;
-	Content?: { Raw: { Data: string } };
+	Content?: { Simple: Record<string, unknown> };
 	DefaultContent?: { Template: { Attachments?: unknown; TemplateContent: unknown } };
 	Destination?: unknown;
 	FromEmailAddress?: string;
+	ReplyToAddresses?: string[];
 };
 
 /** The request SES received: URL, headers and parsed JSON body. */
@@ -38,9 +39,6 @@ function sent(call = 0) {
 	};
 }
 
-const decode = (b64: string) =>
-	new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
-
 beforeEach(() => {
 	fetchMock = vi.fn();
 	vi.stubGlobal('fetch', fetchMock);
@@ -50,12 +48,13 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('SESMailClient.send', () => {
-	it('posts the raw MIME message to SendEmail, signed for the region', async () => {
+	it('posts the message fields to SendEmail, signed for the region', async () => {
 		respond(200, { MessageId: 'm1' });
 		await expect(
 			client().send({
+				attachments: [{ base64Data: btoa('note'), contentType: 'text/plain', filename: 'a.txt' }],
 				from: 'noreply@example.com',
-				fromName: 'Example website',
+				fromName: 'Exämple website',
 				html: '<p>Hi</p>',
 				replyTo: { email: 'ada@example.com' },
 				subject: 'Hello',
@@ -68,13 +67,28 @@ describe('SESMailClient.send', () => {
 		expect(headers.get('authorization')).toMatch(
 			/^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d{8}\/eu-west-2\/ses\/aws4_request/
 		);
-		const { Content, Destination } = await body;
-		expect(Destination).toEqual({ ToAddresses: ['bob@example.com'] });
-		const raw = decode(Content!.Raw.Data);
-		expect(raw).toContain('From: "Example website" <noreply@example.com>');
-		expect(raw).toContain('Reply-To: ada@example.com');
-		expect(raw).toContain('Subject: Hello');
-		expect(raw).toContain('To: bob@example.com');
+		expect(await body).toEqual({
+			Content: {
+				Simple: {
+					Attachments: [
+						{
+							ContentTransferEncoding: 'BASE64',
+							ContentType: 'text/plain',
+							FileName: 'a.txt',
+							RawContent: btoa('note'),
+						},
+					],
+					Body: {
+						Html: { Charset: 'UTF-8', Data: '<p>Hi</p>' },
+						Text: { Charset: 'UTF-8', Data: 'Hi' },
+					},
+					Subject: { Charset: 'UTF-8', Data: 'Hello' },
+				},
+			},
+			Destination: { ToAddresses: ['bob@example.com'] },
+			FromEmailAddress: expect.stringMatching(/^=\?UTF-8\?.+\?= <noreply@example\.com>$/),
+			ReplyToAddresses: ['ada@example.com'],
+		});
 	});
 
 	it('logs and returns false on failure; deliver throws', async () => {

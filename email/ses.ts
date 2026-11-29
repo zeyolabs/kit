@@ -6,8 +6,8 @@ import { Mime } from '../cloudflare/email/mime';
 import { BaseMailClient, type EmailAttachment, type MailClientOptions, type Message } from './base';
 
 // Email through the Amazon SES v2 HTTP API (SigV4-signed fetch), so it runs on any Worker:
-// `SendEmail` with the raw MIME message for one recipient, `SendBulkEmail` for up to 50, each
-// sent their own copy. Same `IMailClient` contract, so `DevMailClient` and `FakeMailClient`
+// `SendEmail` for one recipient, `SendBulkEmail` for up to 50, each sent their own copy. SES builds
+// the MIME from the fields, so the IAM key needs only `ses:SendEmail` and `ses:SendBulkEmail`. Same `IMailClient` contract, so `DevMailClient` and `FakeMailClient`
 // stand in for it too.
 
 /** SES takes at most 50 entries per `SendBulkEmail` call. */
@@ -26,8 +26,6 @@ export class SesRetryableError extends Error {
 
 const RETRYABLE_MESSAGE = /throttl|rate exceeded|maximum sending rate/i;
 
-const base64 = (text: string) => btoa(text);
-
 export class SESMailClient extends BaseMailClient {
 	constructor(
 		private readonly env: EnvStore,
@@ -38,8 +36,18 @@ export class SESMailClient extends BaseMailClient {
 
 	async deliver(input: Message): Promise<void> {
 		await this.request('outbound-emails', {
-			Content: { Raw: { Data: base64(Mime.build(input)) } },
+			Content: {
+				Simple: {
+					...(input.attachments?.length && { Attachments: input.attachments.map(attachment) }),
+					Body: {
+						...(input.html !== undefined && { Html: utf8(input.html) }),
+						...(input.text !== undefined && { Text: utf8(input.text) }),
+					},
+					Subject: utf8(input.subject),
+				},
+			},
 			Destination: { ToAddresses: [input.to] },
+			...sender(input),
 		});
 	}
 
@@ -58,10 +66,7 @@ export class SESMailClient extends BaseMailClient {
 					TemplateData: '{}',
 				},
 			},
-			FromEmailAddress: Mime.address(input.from, input.fromName),
-			...(input.replyTo && {
-				ReplyToAddresses: [Mime.address(input.replyTo.email, input.replyTo.name)],
-			}),
+			...sender(input),
 		})) as { BulkEmailEntryResults?: { Error?: string; Status: string }[] };
 		if (!json.BulkEmailEntryResults) throw new Error('SESMailClient.sendBulk: no results');
 		// SES returns the results in the order of the entries.
@@ -98,6 +103,17 @@ export class SESMailClient extends BaseMailClient {
 		const message = `SES ${path}: ${reason}`;
 		throw retryable ? new SesRetryableError(message) : new Error(message);
 	}
+}
+
+const utf8 = (data: string) => ({ Charset: 'UTF-8', Data: data });
+
+function sender(input: Omit<Message, 'to'>) {
+	return {
+		FromEmailAddress: Mime.address(input.from, input.fromName),
+		...(input.replyTo && {
+			ReplyToAddresses: [Mime.address(input.replyTo.email, input.replyTo.name)],
+		}),
+	};
 }
 
 function attachment({ base64Data, contentType, filename }: EmailAttachment) {
