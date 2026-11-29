@@ -96,7 +96,7 @@ Accounts own resources; users reach them through a membership. Resource tables c
 `BaseMailClient` (`email/base`): `CFMailClient` (`cloudflare/email`, a Workers `send_email` binding) and
 `SESMailClient` (`email/ses`, the Amazon SES v2 API, any recipient; `new SESMailClient(env)` reads
 `AWS_REGION`, `AWS_ACCESS_KEY_ID` and the secret `AWS_SECRET_ACCESS_KEY`, an IAM key allowed
-`ses:SendEmail` and `ses:SendBulkEmail`). `sendBulk` sends one message to up to 50 recipients, each
+`ses:SendEmail`, `ses:SendRawEmail` (the raw MIME message needs it) and `ses:SendBulkEmail`). `sendBulk` sends one message to up to 50 recipients, each
 their own copy, and throws `SesRetryableError` when SES throttles. `DevMailClient` prints instead of sending and
 `FakeMailClient` records messages for tests; both work in place of either transport.
 
