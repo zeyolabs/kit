@@ -2,7 +2,7 @@ import { logger as defaultLogger, type LoggerClient } from '../monitoring/logger
 
 // What every email client shares: the message shape, the `IMailClient` contract, and
 // `BaseMailClient`, which owns the sender and the log-and-return-false `send`. A transport
-// (Workers `send_email` binding, SMTP, ...) only implements `deliver`.
+// (SES) only implements `deliver`.
 
 export type EmailAttachment = { base64Data: string; contentType: string; filename: string };
 

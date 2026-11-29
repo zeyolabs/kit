@@ -2,7 +2,7 @@ import { AwsClient } from 'aws4fetch';
 
 import type { EnvStore } from '../utils/env';
 
-import { Mime } from '../cloudflare/email/mime';
+import { mailbox } from './address';
 import { BaseMailClient, type EmailAttachment, type MailClientOptions, type Message } from './base';
 
 // Email through the Amazon SES v2 HTTP API (SigV4-signed fetch), so it runs on any Worker:
@@ -109,9 +109,9 @@ const utf8 = (data: string) => ({ Charset: 'UTF-8', Data: data });
 
 function sender(input: Omit<Message, 'to'>) {
 	return {
-		FromEmailAddress: Mime.address(input.from, input.fromName),
+		FromEmailAddress: mailbox(input.from, input.fromName),
 		...(input.replyTo && {
-			ReplyToAddresses: [Mime.address(input.replyTo.email, input.replyTo.name)],
+			ReplyToAddresses: [mailbox(input.replyTo.email, input.replyTo.name)],
 		}),
 	};
 }
