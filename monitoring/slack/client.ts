@@ -1,5 +1,3 @@
-import type { EnvStore } from '../../utils/env';
-
 import { logger } from '../logger/client';
 
 /**
@@ -25,9 +23,4 @@ export class SlackClient {
 			return false;
 		}
 	}
-}
-
-/** Built from `SLACK_OPS_WEBHOOK_URL` off the ambient env store. */
-export function slackClient(env: EnvStore): SlackClient {
-	return new SlackClient(env.string('SLACK_OPS_WEBHOOK_URL'));
 }

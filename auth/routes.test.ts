@@ -5,8 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuthDb } from './config';
 
+import { TurnstileClient } from '../cloudflare/turnstile/client';
 import { FakeMailClient } from '../email/testing';
-import { EnvStore } from '../utils/env';
 import { TestAuthenticator } from './__fixtures__/authenticator';
 import { createTestDb } from './__fixtures__/db';
 import { AccountService } from './accounts/accounts';
@@ -142,10 +142,8 @@ describe('turnstile on the email form', () => {
 			emailBrand: BRAND,
 			emailFrom: 'noreply@example.com',
 			isAllowed: (email) => email.endsWith('@example.com'),
-			turnstile: { secretName: 'TURNSTILE_SECRET_KEY', siteKeyName: 'TURNSTILE_SITE_KEY' },
+			turnstile: () => new TurnstileClient({ secret: 'secret-key', siteKey: 'site-key' }),
 		});
-		EnvStore.resetForTests();
-		await EnvStore.resolve({ TURNSTILE_SECRET_KEY: 'secret-key' });
 	});
 
 	function siteverify(success: boolean) {

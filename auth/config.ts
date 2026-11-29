@@ -1,5 +1,6 @@
 import type { BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core';
 
+import type { ITurnstileClient } from '../cloudflare/turnstile/client';
 import type { IMailClient } from '../email/base';
 import type { EmailBrand } from '../utils/email';
 import type { PermissionCatalogue } from './accounts/permissions';
@@ -65,14 +66,9 @@ export type AuthConfig = {
 	 *  change later without orphaning every passkey. */
 	passkeyRpId?: string;
 	/** Cloudflare Turnstile on the "email me a link" form: the login page renders the widget and
-	 *  `/auth/email` refuses a token that does not verify, before any lookup or email. On loopback
-	 *  hosts Cloudflare's test keys stand in, so local dev needs no real widget. */
-	turnstile?: {
-		/** The env secret holding the widget's secret key. */
-		secretName: string;
-		/** The env var holding the widget's public site key. */
-		siteKeyName: string;
-	};
+	 *  `/auth/email` refuses a token that does not verify, before any lookup or email. Called per
+	 *  request, like `email`: `dev ? new DevTurnstileClient() : new TurnstileClient({ ... })`. */
+	turnstile?: () => ITurnstileClient;
 };
 
 export type ResolvedAuthConfig = AuthConfig & {

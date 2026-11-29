@@ -1,16 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { EnvStore } from '../utils/env';
 import { SES_BULK_LIMIT, SESMailClient, SesRetryableError } from './ses';
 
 const log = { error: vi.fn(async () => undefined) };
-const env = () =>
-	new EnvStore({
-		AWS_ACCESS_KEY_ID: 'AKIDEXAMPLE',
-		AWS_REGION: 'eu-west-2',
-		AWS_SECRET_ACCESS_KEY: 'secret',
-	});
-const client = () => new SESMailClient(env(), { logger: log as never });
+const client = () =>
+	new SESMailClient(
+		{ accessKeyId: 'AKIDEXAMPLE', region: 'eu-west-2', secretAccessKey: 'secret' },
+		{ logger: log as never }
+	);
 
 let fetchMock: ReturnType<typeof vi.fn>;
 

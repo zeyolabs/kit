@@ -6,9 +6,7 @@ import { z } from 'zod';
 import type { LoginError } from './login';
 import type { AuthUser } from './sign-in';
 
-import { TurnstileClient } from '../cloudflare/turnstile/client';
 import { logger } from '../server/logger';
-import { envStore } from '../utils/env';
 import { ServiceError } from '../utils/errors';
 import { AccountService } from './accounts/accounts';
 import { Auth } from './config';
@@ -35,12 +33,7 @@ export class SignInManager {
 
 	constructor(private readonly event: RequestEvent) {
 		const { db, turnstile } = Auth.config();
-		this.signIn = new SignInService(
-			db(),
-			turnstile
-				? new TurnstileClient(envStore(), turnstile.secretName, turnstile.siteKeyName)
-				: null
-		);
+		this.signIn = new SignInService(db(), turnstile?.() ?? null);
 	}
 
 	/** Accepts an invite for the signed-in user (the invite page posts here) and opens the account. */
@@ -66,7 +59,6 @@ export class SignInManager {
 		const { error, sent } = await this.signIn.requestLink({
 			accessEmail: AuthHandle.locals(this.event).accessEmail,
 			email: form.get('email'),
-			hostname: this.event.url.hostname,
 			ip: this.event.getClientAddress(),
 			next,
 			origin: this.event.url.origin,
