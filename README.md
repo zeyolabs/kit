@@ -94,8 +94,10 @@ Accounts own resources; users reach them through a membership. Resource tables c
 
 `IMailClient` (`deliver` throws, `send` logs and returns `false`) has two transports on
 `BaseMailClient` (`email/base`): `CFMailClient` (`cloudflare/email`, a Workers `send_email` binding) and
-`SESMailClient` (`email/ses`, e.g. Amazon SES, any recipient; `new SESMailClient(env)`
-reads `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME` and the secret `SES_SMTP_PASSWORD` from the env). `DevMailClient` prints instead of sending and
+`SESMailClient` (`email/ses`, the Amazon SES v2 API, any recipient; `new SESMailClient(env)` reads
+`AWS_REGION`, `AWS_ACCESS_KEY_ID` and the secret `AWS_SECRET_ACCESS_KEY`, an IAM key allowed
+`ses:SendEmail` and `ses:SendBulkEmail`). `sendBulk` sends one message to up to 50 recipients, each
+their own copy, and throws `SesRetryableError` when SES throttles. `DevMailClient` prints instead of sending and
 `FakeMailClient` records messages for tests; both work in place of either transport.
 
 ## App hooks and Sentry

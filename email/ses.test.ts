@@ -1,45 +1,57 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const send = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => undefined));
-vi.mock('worker-mailer', () => ({ WorkerMailer: { send } }));
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { EnvStore } from '../utils/env';
-import { SESMailClient, smtpConnection } from './ses';
+import { SES_BULK_LIMIT, SESMailClient, SesRetryableError } from './ses';
 
-const settings = { host: 'smtp.example.com', password: 'pw', port: 587, username: 'user' };
 const log = { error: vi.fn(async () => undefined) };
 const env = () =>
 	new EnvStore({
-		SES_SMTP_PASSWORD: settings.password,
-		SMTP_HOST: settings.host,
-		SMTP_PORT: String(settings.port),
-		SMTP_USERNAME: settings.username,
+		AWS_ACCESS_KEY_ID: 'AKIDEXAMPLE',
+		AWS_REGION: 'eu-west-2',
+		AWS_SECRET_ACCESS_KEY: 'secret',
 	});
 const client = () => new SESMailClient(env(), { logger: log as never });
 
+let fetchMock: ReturnType<typeof vi.fn>;
+
+function respond(status: number, body: unknown) {
+	fetchMock.mockResolvedValueOnce(
+		new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })
+	);
+}
+
+type SesBody = {
+	BulkEmailEntries?: unknown;
+	Content?: { Raw: { Data: string } };
+	DefaultContent?: { Template: { Attachments?: unknown; TemplateContent: unknown } };
+	Destination?: unknown;
+	FromEmailAddress?: string;
+};
+
+/** The request SES received: URL, headers and parsed JSON body. */
+function sent(call = 0) {
+	const request = fetchMock.mock.calls[call]![0] as Request;
+	return {
+		body: request.clone().json() as Promise<SesBody>,
+		headers: request.headers,
+		url: request.url,
+	};
+}
+
+const decode = (b64: string) =>
+	new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+
 beforeEach(() => {
-	send.mockClear();
+	fetchMock = vi.fn();
+	vi.stubGlobal('fetch', fetchMock);
 	log.error.mockClear();
 });
 
-describe('smtpConnection', () => {
-	it('uses STARTTLS on 587 and implicit TLS on 465', () => {
-		expect(smtpConnection(settings)).toMatchObject({
-			credentials: { password: 'pw', username: 'user' },
-			host: 'smtp.example.com',
-			port: 587,
-			secure: false,
-			startTls: true,
-		});
-		expect(smtpConnection({ ...settings, port: 465 })).toMatchObject({
-			secure: true,
-			startTls: false,
-		});
-	});
-});
+afterEach(() => vi.unstubAllGlobals());
 
-describe('SESMailClient', () => {
-	it('sends from the message, with its name and reply-to', async () => {
+describe('SESMailClient.send', () => {
+	it('posts the raw MIME message to SendEmail, signed for the region', async () => {
+		respond(200, { MessageId: 'm1' });
 		await expect(
 			client().send({
 				from: 'noreply@example.com',
@@ -51,35 +63,93 @@ describe('SESMailClient', () => {
 				to: 'bob@example.com',
 			})
 		).resolves.toBe(true);
-		const [connection, message] = send.mock.calls[0];
-		expect(connection).toMatchObject({ host: 'smtp.example.com', port: 587 });
-		expect(message).toMatchObject({
-			from: { email: 'noreply@example.com', name: 'Example website' },
-			html: '<p>Hi</p>',
-			reply: { email: 'ada@example.com' },
-			subject: 'Hello',
-			text: 'Hi',
-			to: 'bob@example.com',
-		});
-	});
-
-	it('sends each message from its own address', async () => {
-		const c = client();
-		await c.send({ from: 'info@example.com', subject: 's', text: 't', to: 'bob@example.com' });
-		await c.send({ from: 'support@example.com', subject: 's', text: 't', to: 'bob@example.com' });
-		expect(send.mock.calls[0][1]).toMatchObject({ from: { email: 'info@example.com' } });
-		expect(send.mock.calls[1][1]).toMatchObject({ from: { email: 'support@example.com' } });
+		const { body, headers, url } = sent();
+		expect(url).toBe('https://email.eu-west-2.amazonaws.com/v2/email/outbound-emails');
+		expect(headers.get('authorization')).toMatch(
+			/^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d{8}\/eu-west-2\/ses\/aws4_request/
+		);
+		const { Content, Destination } = await body;
+		expect(Destination).toEqual({ ToAddresses: ['bob@example.com'] });
+		const raw = decode(Content!.Raw.Data);
+		expect(raw).toContain('From: "Example website" <noreply@example.com>');
+		expect(raw).toContain('Reply-To: ada@example.com');
+		expect(raw).toContain('Subject: Hello');
+		expect(raw).toContain('To: bob@example.com');
 	});
 
 	it('logs and returns false on failure; deliver throws', async () => {
-		send.mockRejectedValueOnce(new Error('auth failed'));
+		respond(400, { message: 'Email address is not verified.' });
 		await expect(
 			client().send({ from: 'a@example.com', subject: 's', text: 't', to: 'x@example.com' })
 		).resolves.toBe(false);
 		expect(log.error).toHaveBeenCalledOnce();
-		send.mockRejectedValueOnce(new Error('auth failed'));
+		respond(400, { message: 'Email address is not verified.' });
 		await expect(
 			client().deliver({ from: 'a@example.com', subject: 's', text: 't', to: 'x@example.com' })
-		).rejects.toThrow('auth failed');
+		).rejects.toThrow('Email address is not verified.');
+	});
+});
+
+describe('SESMailClient.sendBulk', () => {
+	const message = {
+		attachments: [{ base64Data: btoa('note'), contentType: 'text/plain', filename: 'note.txt' }],
+		from: 'noreply@example.com',
+		fromName: 'Example',
+		html: '<p>News</p>',
+		recipients: ['a@example.com', 'b@example.com'],
+		subject: 'News',
+		text: 'News',
+	};
+
+	it('sends one entry per recipient and returns their results in order', async () => {
+		respond(200, {
+			BulkEmailEntryResults: [
+				{ Status: 'SUCCESS' },
+				{ Error: 'Address blacklisted.', Status: 'MESSAGE_REJECTED' },
+			],
+		});
+		await expect(client().sendBulk(message)).resolves.toEqual([
+			{ error: undefined, status: 'SUCCESS' },
+			{ error: 'Address blacklisted.', status: 'MESSAGE_REJECTED' },
+		]);
+		const { body, url } = sent();
+		expect(url).toBe('https://email.eu-west-2.amazonaws.com/v2/email/outbound-bulk-emails');
+		const payload = await body;
+		expect(payload.BulkEmailEntries).toEqual([
+			{ Destination: { ToAddresses: ['a@example.com'] } },
+			{ Destination: { ToAddresses: ['b@example.com'] } },
+		]);
+		expect(payload.FromEmailAddress).toBe('"Example" <noreply@example.com>');
+		expect(payload.DefaultContent!.Template.TemplateContent).toEqual({
+			Html: '<p>News</p>',
+			Subject: 'News',
+			Text: 'News',
+		});
+		expect(payload.DefaultContent!.Template.Attachments).toEqual([
+			{
+				ContentTransferEncoding: 'BASE64',
+				ContentType: 'text/plain',
+				FileName: 'note.txt',
+				RawContent: btoa('note'),
+			},
+		]);
+	});
+
+	it('refuses more than the SES limit and sends nothing for no recipients', async () => {
+		const recipients = Array.from({ length: SES_BULK_LIMIT + 1 }, (_, i) => `u${i}@example.com`);
+		await expect(client().sendBulk({ ...message, recipients })).rejects.toThrow('at most 50');
+		await expect(client().sendBulk({ ...message, recipients: [] })).resolves.toEqual([]);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('marks throttling and server errors retryable, a rejection not', async () => {
+		respond(429, { message: 'Maximum sending rate exceeded.' });
+		await expect(client().sendBulk(message)).rejects.toBeInstanceOf(SesRetryableError);
+		respond(503, '<html>Service Unavailable</html>');
+		await expect(client().sendBulk(message)).rejects.toBeInstanceOf(SesRetryableError);
+		respond(400, { message: 'Template content is invalid.' });
+		const rejected = client().sendBulk(message);
+		await expect(rejected).rejects.toThrow('Template content is invalid.');
+		await expect(rejected).rejects.not.toBeInstanceOf(SesRetryableError);
 	});
 });

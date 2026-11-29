@@ -1,26 +1,32 @@
+import { AwsClient } from 'aws4fetch';
+
 import type { EnvStore } from '../utils/env';
 
-import { BaseMailClient, type MailClientOptions, type Message } from './base';
+import { Mime } from '../cloudflare/email/mime';
+import { BaseMailClient, type EmailAttachment, type MailClientOptions, type Message } from './base';
 
-// Email over SMTP (e.g. Amazon SES) with `worker-mailer`, which speaks SMTP over
-// `cloudflare:sockets`: for sending to any recipient, where a `send_email` binding
-// (`CFMailClient`) can't. Same `IMailClient` contract, so `DevMailClient` and `FakeMailClient`
+// Email through the Amazon SES v2 HTTP API (SigV4-signed fetch), so it runs on any Worker:
+// `SendEmail` with the raw MIME message for one recipient, `SendBulkEmail` for up to 50, each
+// sent their own copy. Same `IMailClient` contract, so `DevMailClient` and `FakeMailClient`
 // stand in for it too.
 
-export type SmtpSettings = { host: string; password: string; port: number; username: string };
+/** SES takes at most 50 entries per `SendBulkEmail` call. */
+export const SES_BULK_LIMIT = 50;
 
-/** Connection options for worker-mailer: port 465 is implicit TLS, anything else STARTTLS. */
-export function smtpConnection({ host, password, port, username }: SmtpSettings) {
-	const implicitTls = port === 465;
-	return {
-		authType: 'plain' as const,
-		credentials: { password, username },
-		host,
-		port,
-		secure: implicitTls,
-		startTls: !implicitTls,
-	};
+/** One message to many recipients; each gets their own copy and never sees the others. */
+export type BulkMessage = Omit<Message, 'to'> & { recipients: string[] };
+
+/** Per-recipient outcome of `sendBulk`, in the order of `recipients`. */
+export type BulkResult = { error?: string; status: string };
+
+/** Throttled or a server error: worth retrying later, unlike a rejected message. */
+export class SesRetryableError extends Error {
+	override name = 'SesRetryableError';
 }
+
+const RETRYABLE_MESSAGE = /throttl|rate exceeded|maximum sending rate/i;
+
+const base64 = (text: string) => btoa(text);
 
 export class SESMailClient extends BaseMailClient {
 	constructor(
@@ -31,29 +37,74 @@ export class SESMailClient extends BaseMailClient {
 	}
 
 	async deliver(input: Message): Promise<void> {
-		// Loaded lazily: it imports cloudflare:sockets, which only exists on Workers.
-		const { WorkerMailer } = await import('worker-mailer');
-		await WorkerMailer.send(smtpConnection(this.settings()), {
-			attachments: input.attachments?.map((a) => ({
-				content: a.base64Data,
-				filename: a.filename,
-				mimeType: a.contentType,
-			})),
-			from: { email: input.from, name: input.fromName },
-			html: input.html,
-			reply: input.replyTo,
-			subject: input.subject,
-			text: input.text,
-			to: input.to,
+		await this.request('outbound-emails', {
+			Content: { Raw: { Data: base64(Mime.build(input)) } },
+			Destination: { ToAddresses: [input.to] },
 		});
 	}
 
-	private settings(): SmtpSettings {
-		return {
-			host: this.env.string('SMTP_HOST'),
-			password: this.env.secret('SES_SMTP_PASSWORD'),
-			port: this.env.int('SMTP_PORT'),
-			username: this.env.string('SMTP_USERNAME'),
-		};
+	/** Sends `input` to every recipient (at most `SES_BULK_LIMIT`), one copy each. */
+	async sendBulk(input: BulkMessage): Promise<BulkResult[]> {
+		if (input.recipients.length === 0) return [];
+		if (input.recipients.length > SES_BULK_LIMIT) {
+			throw new Error(`SESMailClient.sendBulk: at most ${SES_BULK_LIMIT} recipients`);
+		}
+		const json = (await this.request('outbound-bulk-emails', {
+			BulkEmailEntries: input.recipients.map((to) => ({ Destination: { ToAddresses: [to] } })),
+			DefaultContent: {
+				Template: {
+					...(input.attachments?.length && { Attachments: input.attachments.map(attachment) }),
+					TemplateContent: { Html: input.html, Subject: input.subject, Text: input.text },
+					TemplateData: '{}',
+				},
+			},
+			FromEmailAddress: Mime.address(input.from, input.fromName),
+			...(input.replyTo && {
+				ReplyToAddresses: [Mime.address(input.replyTo.email, input.replyTo.name)],
+			}),
+		})) as { BulkEmailEntryResults?: { Error?: string; Status: string }[] };
+		if (!json.BulkEmailEntryResults) throw new Error('SESMailClient.sendBulk: no results');
+		// SES returns the results in the order of the entries.
+		return json.BulkEmailEntryResults.map((r) => ({ error: r.Error, status: r.Status }));
 	}
+
+	private async request(path: string, payload: unknown): Promise<unknown> {
+		const region = this.env.string('AWS_REGION');
+		const aws = new AwsClient({
+			accessKeyId: this.env.string('AWS_ACCESS_KEY_ID'),
+			region,
+			// The caller decides when to retry (SesRetryableError); aws4fetch's own backoff would
+			// hold a Worker request for seconds.
+			retries: 0,
+			secretAccessKey: this.env.secret('AWS_SECRET_ACCESS_KEY'),
+			service: 'ses',
+		});
+		const response = await aws.fetch(`https://email.${region}.amazonaws.com/v2/email/${path}`, {
+			body: JSON.stringify(payload),
+			headers: { 'Content-Type': 'application/json' },
+			method: 'POST',
+		});
+		const text = await response.text();
+		let json: Record<string, unknown> & { message?: string } = {};
+		try {
+			json = JSON.parse(text);
+		} catch {
+			// Not JSON: an HTML error page from a proxy, say; reported below by status.
+		}
+		if (response.ok) return json;
+		const reason = json.message ?? `${response.status} ${text.slice(0, 200)}`;
+		const retryable =
+			response.status === 429 || response.status >= 500 || RETRYABLE_MESSAGE.test(reason);
+		const message = `SES ${path}: ${reason}`;
+		throw retryable ? new SesRetryableError(message) : new Error(message);
+	}
+}
+
+function attachment({ base64Data, contentType, filename }: EmailAttachment) {
+	return {
+		ContentTransferEncoding: 'BASE64',
+		ContentType: contentType,
+		FileName: filename,
+		RawContent: base64Data,
+	};
 }
