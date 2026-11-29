@@ -147,7 +147,11 @@ describe('turnstile on the email form', () => {
 	});
 
 	function siteverify(success: boolean) {
-		return vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ success }));
+		return vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValue(
+				Response.json({ action: 'sign-in', hostname: 'app.example.com', success })
+			);
 	}
 
 	it('sends the link only when the token verifies', async () => {
@@ -163,6 +167,25 @@ describe('turnstile on the email form', () => {
 			response: 'tok',
 			secret: 'secret-key',
 		});
+		fetch.mockRestore();
+	});
+
+	it('refuses a token solved for another action or site', async () => {
+		const fetch = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValue(
+				Response.json({ action: 'contact', hostname: 'app.example.com', success: true })
+			);
+		expect(
+			await call(event('/auth/email', { form: { email: 'ada@example.com', turnstileToken: 'x' } }))
+		).toBe('/login?error=bot');
+		fetch.mockResolvedValue(
+			Response.json({ action: 'sign-in', hostname: 'evil.example.com', success: true })
+		);
+		expect(
+			await call(event('/auth/email', { form: { email: 'ada@example.com', turnstileToken: 'x' } }))
+		).toBe('/login?error=bot');
+		expect(mail.sent).toHaveLength(0);
 		fetch.mockRestore();
 	});
 

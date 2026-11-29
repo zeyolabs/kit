@@ -17,10 +17,15 @@ export type AuthSession = { createdAt: number; expiresAt: number; id: string };
 export type AuthUser = { avatarUrl: null | string; email: string; id: number; name: string };
 
 /** What the "email me a sign-in link" form asks for. */
+/** The `action` the sign-in form's Turnstile widget is rendered with (`turnstileAction` in the login data). */
+export const SIGN_IN_TURNSTILE_ACTION = 'sign-in';
+
 export type EmailLinkRequest = {
 	/** The Access identity the visitor already has, if the app sits behind Access. */
 	accessEmail: null | string;
 	email: unknown;
+	/** The site's hostname, which the Turnstile token must have been solved on. */
+	hostname: string;
 	ip: null | string;
 	next: string;
 	/** The site's origin, for the link in the email. */
@@ -217,6 +222,8 @@ export class SignInService {
 	async requestLink(input: EmailLinkRequest): Promise<{ error: LoginError | null; sent: boolean }> {
 		if (this.turnstile) {
 			const human = await this.turnstile.verify({
+				action: SIGN_IN_TURNSTILE_ACTION,
+				hostname: input.hostname,
 				ip: input.ip,
 				token: input.turnstileToken,
 			});
