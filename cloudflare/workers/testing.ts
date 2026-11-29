@@ -92,3 +92,76 @@ export function mockDurableObjectStorage(): DurableObjectStorage & { reset: () =
 		transactionSync: notImplemented('transactionSync'),
 	} as unknown as DurableObjectStorage & { reset: () => void };
 }
+
+const unsupported = (mock: string, method: string) => () => {
+	throw new Error(`${mock}(): "${method}" is not implemented`);
+};
+
+/** In-memory R2 bucket binding for tests: `put`, `get`, `head`, `delete` (one key or many) and
+ *  `list` (by prefix) round-trip for real; `objects` holds the stored bytes for assertions.
+ *  Anything else throws, like `mockDurableObjectStorage`. */
+export function mockR2Bucket(): R2Bucket & { objects: Map<string, ArrayBuffer> } {
+	const objects = new Map<string, ArrayBuffer>();
+	const meta = (key: string, body: ArrayBuffer) =>
+		({ key, size: body.byteLength, uploaded: new Date() }) as unknown as R2Object;
+
+	return {
+		createMultipartUpload: unsupported('mockR2Bucket', 'createMultipartUpload'),
+		delete: async (keys: string | string[]) => {
+			for (const key of [keys].flat()) objects.delete(key);
+		},
+		get: async (key: string) => {
+			const body = objects.get(key);
+			if (!body) return null;
+			return { ...meta(key, body), arrayBuffer: async () => body } as unknown as R2ObjectBody;
+		},
+		head: async (key: string) => {
+			const body = objects.get(key);
+			return body ? meta(key, body) : null;
+		},
+		list: async (options?: R2ListOptions) => {
+			const prefix = options?.prefix ?? '';
+			const matching = [...objects].filter(([key]) => key.startsWith(prefix));
+			return {
+				delimitedPrefixes: [],
+				objects: matching.map(([key, body]) => meta(key, body)),
+				truncated: false,
+			} as unknown as R2Objects;
+		},
+		objects,
+		put: async (key: string, value: unknown) => {
+			const body = await new Response(value as BodyInit).arrayBuffer();
+			objects.set(key, body);
+			return meta(key, body);
+		},
+		resumeMultipartUpload: unsupported('mockR2Bucket', 'resumeMultipartUpload'),
+	} as unknown as R2Bucket & { objects: Map<string, ArrayBuffer> };
+}
+
+/** A message as `mockQueue` recorded it. */
+export type SentMessage<T> = { body: T; contentType?: QueueContentType; delaySeconds?: number };
+
+/** Queue producer binding for tests: delivers nothing, records every message. `sent` has each one
+ *  (from `send` and `sendBatch`); `batches` has one entry per `sendBatch` call. */
+export function mockQueue<T>(): Queue<T> & { batches: SentMessage<T>[][]; sent: SentMessage<T>[] } {
+	const sent: SentMessage<T>[] = [];
+	const batches: SentMessage<T>[][] = [];
+
+	return {
+		batches,
+		metrics: unsupported('mockQueue', 'metrics'),
+		send: async (body: T, options?: QueueSendOptions) => {
+			sent.push({ body, ...options });
+		},
+		sendBatch: async (messages: Iterable<MessageSendRequest<T>>) => {
+			const batch = [...messages].map(({ body, contentType, delaySeconds }) => ({
+				body,
+				...(contentType !== undefined && { contentType }),
+				...(delaySeconds !== undefined && { delaySeconds }),
+			}));
+			batches.push(batch);
+			sent.push(...batch);
+		},
+		sent,
+	} as unknown as Queue<T> & { batches: SentMessage<T>[][]; sent: SentMessage<T>[] };
+}
