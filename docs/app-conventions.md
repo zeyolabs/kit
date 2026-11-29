@@ -17,15 +17,21 @@ own `CLAUDE.md` holds only what is specific to it.
 - Migrations: edit the schema, run `db:generate`, apply locally with `db:migrate:local`, commit the
   generated folder. Never run remote migrations by hand.
 
-## Bindings and secrets
+## Env, bindings and secrets
 
-- Bindings are ambient: `hooks.server.ts` wraps each request in `runWithContext`, so server code reads
-  `getDb()`, `env()` and `envStore()`. Never thread `platform.env` or import `event.platform`.
-- Each package defines the env it reads once, in `env.ts`:
-  `export const env = EnvStore.define({ secrets: [...], vars: [...], bindings: { DB: binding<D1Database>() } })`,
-  imported by the entry point (hooks, Worker) so `resolve()` sees the secret names. Read
-  `env.AUTH_SECRET`, `env.DB`, typed; inside handlers, not at module load.
-  An app adds its own names on top of core's: `export const env = coreEnv.extend({ ... })`.
+- Bindings are ambient: `hooks.server.ts` wraps each request in `runWithContext`, so server code never
+  threads `platform.env` or imports `event.platform`.
+- Shared core defines what it reads once, in `core/env.ts`:
+  `export const coreEnv = EnvStore.define({ secrets: [...], vars: [...], bindings: { DB: binding<D1Database>() } })`.
+- Each SvelteKit app has one `src/env.ts`, imported as `#env` (`"#env": "./src/env.ts"` in `imports`):
+  `export const variables = defineEnvVars({ ... })` for SvelteKit, and
+  `export const env = coreEnv.extend({ ... })` (or `= coreEnv`) for the app's own secrets and bindings.
+  The hooks import `#env`, so `resolve()` sees every secret name; a Worker imports its core env.
+- Which one:
+  - Secrets Store secrets and bindings: always `EnvStore.define` (`env.AUTH_SECRET`, `env.DB`).
+  - Plain vars read by core or a Worker: `EnvStore.define` `vars`, since `$app/env` is SvelteKit-only.
+  - Plain vars read only by the app: `defineEnvVars`, read from `$app/env/private` or `/public`.
+- Read `env.*` inside handlers, not at module load: secrets resolve on the first request.
 - Secrets never go in the repo: `.env` locally, the Secrets Store in production.
 
 ## SvelteKit 3
