@@ -87,6 +87,9 @@ function multipart(subtype: 'alternative' | 'mixed', parts: Part[]): Part {
 }
 
 export const Mime = {
+	/** `name <email>`, the name quoted or RFC 2047-encoded; CR/LF stripped. */
+	address,
+
 	/** The raw RFC 5322 message a `send_email` binding's `EmailMessage` takes. */
 	build(input: Message): string {
 		const bodies = [
