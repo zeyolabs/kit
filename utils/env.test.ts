@@ -34,6 +34,18 @@ describe('EnvStore.secret()', () => {
 		void env.UNDEFINED_NAME;
 	});
 
+	it('extends a base env with more names, keeping the base typed', async () => {
+		const app = env.extend({ bindings: { IMAGES: binding<{ put(): void }>() }, vars: ['ORIGIN'] });
+		const images = { put() {} };
+		await EnvStore.resolve({ AWS_REGION: 'eu-west-2', IMAGES: images, ORIGIN: 'https://a.com' });
+		expect(app.AWS_REGION).toBe('eu-west-2');
+		expect(app.ORIGIN).toBe('https://a.com');
+		expect(app.IMAGES).toBe(images);
+		expect(() => env.extend({ vars: ['AWS_REGION'] })).toThrow('defined twice');
+		// @ts-expect-error -- the base env doesn't get the extension's names
+		void env.ORIGIN;
+	});
+
 	it('refuses a name defined twice', () => {
 		expect(() => EnvStore.define({ secrets: ['A'], vars: ['A'] })).toThrow('defined twice');
 	});

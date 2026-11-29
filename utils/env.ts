@@ -11,13 +11,20 @@ type EnvSpec<S extends string, V extends string, B extends Record<string, Bindin
 	vars?: readonly V[];
 };
 
+type Props<S extends string, V extends string, B extends Record<string, Binding<unknown>>> = {
+	readonly [K in keyof B]: B[K] extends Binding<infer T> ? T : never;
+} & { readonly [K in S | V]: string };
+
 /** One property per defined name: secrets and vars as strings, bindings as their own type. */
-export type DefinedEnv<
-	S extends string,
-	V extends string,
-	B extends Record<string, Binding<unknown>>,
-> = { readonly [K in keyof B]: B[K] extends Binding<infer T> ? T : never } & {
-	readonly [K in S | V]: string;
+export type DefinedEnv<Base> = Base & {
+	/** This env plus more names, e.g. an app building on its core package's env. */
+	extend<
+		const S extends string = never,
+		const V extends string = never,
+		B extends Record<string, Binding<unknown>> = Record<never, Binding<unknown>>,
+	>(
+		spec: EnvSpec<S, V, B>
+	): DefinedEnv<Base & Props<S, V, B>>;
 };
 
 /** Config vars (`vars` in wrangler.jsonc) AND secrets (Secrets Store bindings in prod, plain
@@ -44,19 +51,8 @@ export class EnvStore {
 		const S extends string = never,
 		const V extends string = never,
 		B extends Record<string, Binding<unknown>> = Record<never, Binding<unknown>>,
-	>(spec: EnvSpec<S, V, B>): DefinedEnv<S, V, B> {
-		const env = {};
-		const add = (name: string, read: (store: EnvStore) => unknown) => {
-			if (name in env) throw new Error(`EnvStore.define: "${name}" is defined twice`);
-			Object.defineProperty(env, name, { enumerable: true, get: () => read(EnvStore.current()) });
-		};
-		for (const name of spec.secrets ?? []) {
-			EnvStore.secretNames.add(name);
-			add(name, (store) => store.secret(name));
-		}
-		for (const name of spec.vars ?? []) add(name, (store) => store.string(name));
-		for (const name of Object.keys(spec.bindings ?? {})) add(name, (store) => store.binding(name));
-		return env as DefinedEnv<S, V, B>;
+	>(spec: EnvSpec<S, V, B>): DefinedEnv<Props<S, V, B>> {
+		return EnvStore.build({}, spec) as DefinedEnv<Props<S, V, B>>;
 	}
 
 	/** Test-only: clears the cached instance so the next `resolve()` call rebuilds against
@@ -114,6 +110,29 @@ export class EnvStore {
 			})
 		);
 		EnvStore.instance = instance;
+	}
+
+	private static build(
+		base: object,
+		spec: EnvSpec<string, string, Record<string, Binding<unknown>>>
+	): object {
+		const { extend: _, ...names } = Object.getOwnPropertyDescriptors(base);
+		const env = Object.defineProperties({}, names);
+		const add = (name: string, read: (store: EnvStore) => unknown) => {
+			if (name in env) throw new Error(`EnvStore.define: "${name}" is defined twice`);
+			Object.defineProperty(env, name, { enumerable: true, get: () => read(EnvStore.current()) });
+		};
+		for (const name of spec.secrets ?? []) {
+			EnvStore.secretNames.add(name);
+			add(name, (store) => store.secret(name));
+		}
+		for (const name of spec.vars ?? []) add(name, (store) => store.string(name));
+		for (const name of Object.keys(spec.bindings ?? {})) add(name, (store) => store.binding(name));
+		Object.defineProperty(env, 'extend', {
+			value: (more: EnvSpec<string, string, Record<string, Binding<unknown>>>) =>
+				EnvStore.build(env, more),
+		});
+		return env;
 	}
 
 	/** Any other raw binding (Workers AI, R2, a Durable Object namespace, …) that isn't a plain

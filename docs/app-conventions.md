@@ -25,6 +25,7 @@ own `CLAUDE.md` holds only what is specific to it.
   `export const env = EnvStore.define({ secrets: [...], vars: [...], bindings: { DB: binding<D1Database>() } })`,
   imported by the entry point (hooks, Worker) so `resolve()` sees the secret names. Read
   `env.AUTH_SECRET`, `env.DB`, typed; inside handlers, not at module load.
+  An app adds its own names on top of core's: `export const env = coreEnv.extend({ ... })`.
 - Secrets never go in the repo: `.env` locally, the Secrets Store in production.
 
 ## SvelteKit 3
