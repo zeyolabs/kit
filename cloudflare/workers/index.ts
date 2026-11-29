@@ -269,8 +269,9 @@ export class WorkerRouter<Env extends object> {
 		return this;
 	}
 
-	queue(name: string, handler: QueueHandler<Env>): this {
-		this.queueHandlers.set(name, handler);
+	/** Several names share one handler, e.g. a queue and its staging twin. */
+	queue(name: string | string[], handler: QueueHandler<Env>): this {
+		for (const queueName of [name].flat()) this.queueHandlers.set(queueName, handler);
 		return this;
 	}
 
