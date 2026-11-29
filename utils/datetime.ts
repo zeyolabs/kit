@@ -1,11 +1,13 @@
 import {
 	type CalendarDate,
+	type DateDuration,
 	DateFormatter,
 	fromDate,
 	getDayOfWeek,
 	getLocalTimeZone,
 	now,
 	parseDate,
+	startOfMonth,
 	type Time,
 	toCalendarDate,
 	today,
@@ -37,6 +39,33 @@ export const DayIndex: Record<Day, number> = Object.fromEntries(
 export class LocalDateF {
 	constructor(private readonly timezone: string) {}
 
+	/** @returns The age in years, or -1 (logged) when `dob` is in the future. */
+	ageFromDob(dob: CalendarDate): number {
+		const todayDate = this.today();
+
+		if (todayDate.compare(dob) < 0) {
+			console.error(`Date of birth is in the future: ${dob.toString()}`);
+			return -1;
+		}
+
+		let years = todayDate.year - dob.year;
+		const monthDiff = todayDate.month - dob.month;
+		const dayDiff = todayDate.day - dob.day;
+
+		if (monthDiff < 0 || (monthDiff === 0 && dayDiff < 0)) years--;
+
+		return years;
+	}
+
+	/** Whether `date` is today or up to `duration` before it. */
+	dateWithin(date: CalendarDate, duration: DateDuration): boolean {
+		return datesWithin(date, this.today(), duration);
+	}
+
+	isDateToday(date: CalendarDate): boolean {
+		return this.today().compare(date) === 0;
+	}
+
 	/** @returns The current date and time. */
 	now(): ZonedDateTime {
 		return now(this.timezone);
@@ -67,6 +96,59 @@ function getDayIndexOfDate(date: CalendarDate): number {
  */
 function getDayOfDate(date: CalendarDate): Day {
 	return Days[getDayIndexOfDate(date)];
+}
+
+function isDateDay(date: CalendarDate, dayOfWeek: Day): boolean {
+	return getDayOfDate(date) === dayOfWeek;
+}
+
+/** Boundaries touching is not an overlap. */
+function checkOverlap(start1: Time, end1: Time, start2: Time, end2: Time): boolean {
+	return start1.compare(end2) < 0 && start2.compare(end1) < 0;
+}
+
+/** Whether `date2` is on or after `date1` and within `duration` of it, inclusive. */
+function datesWithin(date1: CalendarDate, date2: CalendarDate, duration: DateDuration): boolean {
+	if (date1.compare(date2) > 0) return false;
+	return date1.add(duration).compare(date2) >= 0;
+}
+
+/** The most recent `dayOfWeek` on or before `startDate`. */
+function getLastDateOfDay(dayOfWeek: Day, startDate: CalendarDate): CalendarDate {
+	const dayIndex = DayIndex[dayOfWeek];
+	const startIndex = getDayIndexOfDate(startDate);
+	if (startIndex === dayIndex) return startDate;
+	return startDate.subtract({ days: (startIndex + 7 - dayIndex) % 7 });
+}
+
+/** `count` weekly dates of `dayOfWeek` ending on or before `startDate`, oldest first. */
+function getLastDatesOfDay(dayOfWeek: Day, count: number, startDate: CalendarDate): CalendarDate[] {
+	if (count < 1) return [];
+	const latestDate = getLastDateOfDay(dayOfWeek, startDate);
+	return Array.from({ length: count }, (_, i) => latestDate.subtract({ weeks: count - 1 - i }));
+}
+
+/** The first day of each of the last `count` months up to `startDate`'s, oldest first. */
+function getLastMonths(count: number, startDate: CalendarDate): CalendarDate[] {
+	if (count < 1) return [];
+	const latestDate = startOfMonth(startDate);
+	return Array.from({ length: count }, (_, i) => latestDate.subtract({ months: count - 1 - i }));
+}
+
+/** The next `dayOfWeek` on or after `startDate`. */
+function getNextDateOfDay(dayOfWeek: Day, startDate: CalendarDate): CalendarDate {
+	const dayIndex = DayIndex[dayOfWeek];
+	const startIndex = getDayIndexOfDate(startDate);
+	if (startIndex === dayIndex) return startDate;
+	return startDate.add({ days: (dayIndex - startIndex + 7) % 7 });
+}
+
+const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000;
+
+/** Whole weeks between two dates, whichever comes first. */
+function dateDiffWeeks(date1: CalendarDate, date2: CalendarDate): number {
+	const diffMs = Math.abs(date2.toDate('UTC').getTime() - date1.toDate('UTC').getTime());
+	return Math.floor(diffMs / MS_PER_WEEK);
 }
 
 /* Formatting */
@@ -310,7 +392,10 @@ const formatRelativeAgo = (
  *  so it stays a standalone export rather than folding in here. */
 export const Datetime = {
 	calendarFromChDate,
+	checkOverlap,
 	clampSpanStart,
+	dateDiffWeeks,
+	datesWithin,
 	daysSince,
 	dayStartUnix,
 	daysUntil,
@@ -328,7 +413,13 @@ export const Datetime = {
 	formatRelativeShort,
 	formatTime,
 	formatWeekdayDay,
+	getDayIndexOfDate,
 	getDayOfDate,
+	getLastDateOfDay,
+	getLastDatesOfDay,
+	getLastMonths,
+	getNextDateOfDay,
+	isDateDay,
 	toUnixMillis,
 	toUnixSeconds,
 	weekdayShort,
