@@ -61,6 +61,8 @@
 		"./cloudflare/r2/testing": "./cloudflare/r2/testing.ts",
 		"./cloudflare/wait-until": "./cloudflare/wait-until.ts",
 		"./cloudflare/workers": "./cloudflare/workers/index.ts",
+		"./cloudflare/stream": "./cloudflare/stream/client.ts",
+		"./cloudflare/stream/testing": "./cloudflare/stream/testing.ts",
 		"./cloudflare/turnstile": "./cloudflare/turnstile/client.ts",
 		"./cloudflare/turnstile/testing": "./cloudflare/turnstile/testing.ts",
 		"./cloudflare/workers-ai": "./cloudflare/workers-ai/client.ts",

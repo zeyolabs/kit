@@ -15,9 +15,24 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
 	return diff === 0;
 }
 
+const base64Url = (input: ArrayBuffer | string | Uint8Array) =>
+	btoa(
+		String.fromCharCode(
+			...(typeof input === 'string' ? encoder.encode(input) : new Uint8Array(input))
+		)
+	)
+		.replace(/\+/g, '-')
+		.replace(/\//g, '_')
+		.replace(/=+$/, '');
+
+const RS256 = { hash: 'SHA-256', name: 'RSASSA-PKCS1-v1_5' } as const;
+
 /** Small crypto primitives shared across every realm that mints or verifies a secret (order
  *  links, cron/webhook headers, …), on WebCrypto so they run on any Worker. */
 export const Crypto = {
+	/** URL-safe base64 without padding (RFC 4648 §5), as JWTs use. Strings are encoded as UTF-8. */
+	base64Url,
+
 	/** A fresh, random, hex-encoded secret of `byteLength` bytes (defaults to 32 — 256 bits). */
 	getRandomSecret(byteLength = 32): string {
 		return toHex(crypto.getRandomValues(new Uint8Array(byteLength)));
@@ -41,5 +56,20 @@ export const Crypto = {
 	 *  bytes matched. */
 	async verifySecret(secret: string, hash: string): Promise<boolean> {
 		return constantTimeEqual(encoder.encode(await Crypto.hashSecret(secret)), encoder.encode(hash));
+	},
+
+	/** A private RSA key from its JWK (as JSON, base64-encoded: one env-safe string), for `signJwt`. */
+	importRs256Key(jwkBase64: string): Promise<CryptoKey> {
+		return crypto.subtle.importKey('jwk', JSON.parse(atob(jwkBase64)), RS256, false, ['sign']);
+	},
+
+	/** A compact RS256 JWT: the header gets `alg`, the payload is signed as given. */
+	async signJwt(
+		key: CryptoKey,
+		{ header, payload }: { header: Record<string, unknown>; payload: Record<string, unknown> }
+	): Promise<string> {
+		const unsigned = `${base64Url(JSON.stringify({ ...header, alg: 'RS256' }))}.${base64Url(JSON.stringify(payload))}`;
+		const signature = await crypto.subtle.sign(RS256.name, key, encoder.encode(unsigned));
+		return `${unsigned}.${base64Url(signature)}`;
 	},
 };

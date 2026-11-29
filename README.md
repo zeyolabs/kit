@@ -34,7 +34,7 @@ Everything in `auth/` is one of the four layers (see `CLAUDE.md`):
 - **Services** (take the db, build with `new X(db)`): `SignInService` (`sign-in`: sessions, emailed
   links, passkey credentials, users, and the email-link form with its optional bot check) and
   `AccountService` (`accounts/accounts`: accounts, members, policies and invites).
-- **Clients:** `TurnstileClient` (`@zeyolabs/kit/cloudflare/turnstile`); `PasskeyClient` in the browser.
+- **Clients:** `TurnstileClient` (`@zeyolabs/kit/cloudflare/turnstile`); `StreamClient` (`@zeyolabs/kit/cloudflare/stream`, signed Cloudflare Stream player URLs); `PasskeyClient` in the browser.
 - **Managers:** `SignInManager` (`sign-in-manager`) runs one `/auth/*` request: cookies, redirects and
   the passkey ceremonies. `routes` is only its dispatch table; `loads` has the login, passkey and invite page loads.
 - **Libraries** (static functions): `Passkeys` (the WebAuthn checks), `Allowlist`, `Permissions`,
