@@ -14,26 +14,22 @@ import { Allowlist } from './allowlist';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AuthDb = BaseSQLiteDatabase<'async', any, any>;
 
-export type MagicLinkMessage = {
-	/** The email the link was requested for (already lower-cased). */
-	email: string;
-	expiresInMinutes: number;
-	url: string;
-};
-
 export type AuthConfig = {
 	/** The app's permission keys and what plain members get (see `accounts/permissions.ts`). */
 	accounts: PermissionCatalogue;
-	/** Shown by the browser's passkey prompt and in the magic-link email. */
+	/** Shown by the browser's passkey prompt. */
 	appName: string;
+	/** Server-side key the emailed sign-in codes are HMAC'd with: a 6-character code is too short
+	 *  to resist an offline guess without it. */
+	codeSecret: () => string;
 	/** Share the session cookie with every subdomain of this domain (e.g. `example.com` for
 	 *  `app.example.com` and `mcp.example.com`), so one sign-in covers them all. Every subdomain's
 	 *  server then receives the cookie, so only set it when you control all of them. Default:
 	 *  host-only. Changing it signs everyone out once (the old cookie no longer matches). */
 	cookieDomain?: string;
 	db: () => AuthDb;
-	/** Sends the sign-in email (`magicLinkEmail`): any `IMailClient`, e.g. `SESMailClient`, or
-	 *  `DevMailClient` locally (it prints the link). Called per request. */
+	/** Sends the sign-in email: any `IMailClient`, e.g. `SESMailClient`, or
+	 *  `DevMailClient` locally (it prints the code). Called per request. */
 	email: () => IMailClient;
 	/** Name and colours for the sign-in email. */
 	emailBrand: EmailBrand;

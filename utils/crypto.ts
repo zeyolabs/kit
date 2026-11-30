@@ -44,6 +44,22 @@ export const Crypto = {
 		return toHex(await sha256(secret));
 	},
 
+	/** HMAC-SHA256 of `message` under `key`, hex-encoded. For values too short to resist an offline
+	 *  guess if a row leaks (a 6-character code): without the server-side `key`, the stored digest
+	 *  can't be brute-forced. Compare digests with `timingSafeEquals`. */
+	async hmacSha256(key: string, message: string): Promise<string> {
+		const cryptoKey = await crypto.subtle.importKey(
+			'raw',
+			encoder.encode(key),
+			{ hash: 'SHA-256', name: 'HMAC' },
+			false,
+			['sign']
+		);
+		return toHex(
+			new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(message)))
+		);
+	},
+
 	/** Constant-time string compare for secret-guarded routes/webhooks (a cron-secret header, a
 	 *  webhook's clientState, …). Returns `false` (never throws) on a length mismatch, so this is
 	 *  safe on arbitrary header/query input. */

@@ -53,19 +53,40 @@ export class SignInManager {
 		redirect(303, Auth.config().accountHome(account.slug));
 	}
 
-	async emailLink(): Promise<never> {
+	async codeRequest(): Promise<never> {
 		const form = await this.event.request.formData();
 		const next = Login.safeNext(form.get('next'));
-		const { error, sent } = await this.signIn.requestLink({
+		const { cookie, error } = await this.signIn.requestCode({
 			accessEmail: AuthHandle.locals(this.event).accessEmail,
 			email: form.get('email'),
 			hostname: this.event.url.hostname,
 			ip: this.event.getClientAddress(),
-			next,
-			origin: this.event.url.origin,
 			turnstileToken: String(form.get('turnstileToken') ?? ''),
 		});
-		this.toLogin(error, next, sent);
+		if (cookie) {
+			this.event.cookies.set(this.codeCookie(), cookie, {
+				...SignInService.cookieAttributes,
+				maxAge: SignInService.CODE_TTL_MS / 1000,
+				path: '/auth',
+				sameSite: 'strict',
+			});
+		}
+		this.toLogin(error, next, !error);
+	}
+
+	async codeVerify(): Promise<never> {
+		const form = await this.event.request.formData();
+		const next = Login.safeNext(form.get('next'));
+		const result = await this.signIn.verifyCode(
+			this.event.cookies.get(this.codeCookie()),
+			form.get('code')
+		);
+		if (!result.ok) this.toLogin(result.error, next, result.error === 'code_invalid');
+		this.event.cookies.delete(this.codeCookie(), { path: '/auth' });
+		const refused = await this.refusal(result.email);
+		if (refused) this.toLogin(refused, next);
+		await this.startSession(await this.signIn.findOrCreateUser(result.email));
+		redirect(303, next);
 	}
 
 	async logout(): Promise<never> {
@@ -155,19 +176,12 @@ export class SignInManager {
 		);
 	}
 
-	async verifyLink(): Promise<never> {
-		const form = await this.event.request.formData();
-		const next = Login.safeNext(form.get('next'));
-		const email = await this.signIn.consumeLink(String(form.get('token') ?? ''));
-		if (!email) this.toLogin('expired', next);
-		const refused = await this.refusal(email);
-		if (refused) this.toLogin(refused, next);
-		await this.startSession(await this.signIn.findOrCreateUser(email));
-		redirect(303, next);
-	}
-
 	private challengeCookie(): string {
 		return `${Auth.config().cookieName}_challenge`;
+	}
+
+	private codeCookie(): string {
+		return `${Auth.config().cookieName}_code`;
 	}
 
 	/** Checks a would-be session user against the allowlist and the Access identity. */
@@ -226,10 +240,10 @@ export class SignInManager {
 		return challenge;
 	}
 
-	private toLogin(error: LoginError | null, next: string, sent = false): never {
+	private toLogin(error: LoginError | null, next: string, codeSent = false): never {
 		const params = new URLSearchParams();
 		if (error) params.set('error', error);
-		if (sent) params.set('sent', '1');
+		if (codeSent) params.set('code', '1');
 		if (next !== '/') params.set('next', next);
 		const query = params.toString();
 		redirect(303, `${Auth.config().loginPath}${query ? `?${query}` : ''}`);

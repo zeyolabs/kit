@@ -67,36 +67,6 @@ describe('SignInService.needsRenewal', () => {
 	});
 });
 
-describe('magic links', () => {
-	it('works exactly once', async () => {
-		const token = await signIn.issueLink('ada@example.com', NOW);
-		expect(token).toMatch(/^[0-9a-f]{64}$/);
-		expect(await signIn.consumeLink(token!, NOW + 1000)).toBe('ada@example.com');
-		expect(await signIn.consumeLink(token!, NOW + 2000)).toBeNull();
-	});
-
-	it('expires', async () => {
-		const token = await signIn.issueLink('ada@example.com', NOW);
-		expect(await signIn.consumeLink(token!, NOW + SignInService.LINK_TTL_MS)).toBeNull();
-	});
-
-	it('rejects unknown and malformed tokens', async () => {
-		expect(await signIn.consumeLink('f'.repeat(64), NOW)).toBeNull();
-		expect(await signIn.consumeLink('not-a-token', NOW)).toBeNull();
-	});
-
-	it('caps live links per email, and frees the cap once they expire', async () => {
-		for (let i = 0; i < SignInService.MAX_LIVE_LINKS; i++) {
-			expect(await signIn.issueLink('ada@example.com', NOW)).not.toBeNull();
-		}
-		expect(await signIn.issueLink('ada@example.com', NOW)).toBeNull();
-		expect(await signIn.issueLink('bob@example.com', NOW)).not.toBeNull();
-		expect(
-			await signIn.issueLink('ada@example.com', NOW + SignInService.LINK_TTL_MS + 1)
-		).not.toBeNull();
-	});
-});
-
 describe('users', () => {
 	it('creates a user once per email, case-insensitively', async () => {
 		const first = await signIn.findOrCreateUser('Ada@Example.com');
@@ -106,7 +76,7 @@ describe('users', () => {
 	});
 });
 
-describe('requesting a sign-in link', () => {
+describe('email codes', () => {
 	let mail: FakeMailClient;
 
 	beforeEach(() => {
@@ -114,6 +84,7 @@ describe('requesting a sign-in link', () => {
 		Auth.configure({
 			accounts: { memberPermissions: [], permissions: [] },
 			appName: 'Example',
+			codeSecret: () => 'test-code-secret',
 			db: () => db,
 			email: () => mail,
 			emailBrand: {
@@ -128,53 +99,135 @@ describe('requesting a sign-in link', () => {
 		});
 	});
 
-	const request = (over: Partial<Parameters<SignInService['requestLink']>[0]> = {}) => ({
+	const request = (over: Partial<Parameters<SignInService['requestCode']>[0]> = {}) => ({
 		accessEmail: null,
 		email: 'ada@example.com',
 		hostname: 'app.example.com',
 		ip: '203.0.113.7',
-		next: '/',
-		origin: 'https://app.example.com',
 		turnstileToken: 'tok',
 		...over,
 	});
+	const sentCode = (i = 0) => /^[A-Z2-9]{6}$/m.exec(mail.sent[i].text!)![0];
 
-	it('emails a link without Turnstile', async () => {
-		expect(await signIn.requestLink(request())).toEqual({ error: null, sent: true });
-		expect(mail.sent).toHaveLength(1);
+	async function issue() {
+		const result = await signIn.requestCode(request());
+		return { code: sentCode(mail.sent.length - 1), cookie: result.cookie! };
+	}
+
+	it('emails a code and signs in once with the cookie of the browser that asked', async () => {
+		const { code, cookie } = await issue();
+		expect(mail.sent[0]).toMatchObject({
+			subject: 'Your Example sign-in code',
+			to: 'ada@example.com',
+		});
+		expect(await signIn.verifyCode(cookie, code)).toEqual({ email: 'ada@example.com', ok: true });
+		expect(await signIn.verifyCode(cookie, code)).toEqual({ error: 'code_invalid', ok: false });
 	});
 
-	it('asks Turnstile first, with the host, address and token', async () => {
-		const turnstile = new FakeTurnstileClient();
-		await new SignInService(db, turnstile).requestLink(request());
-		expect(turnstile.checks).toEqual([
-			{ action: 'sign-in', hostname: 'app.example.com', ip: '203.0.113.7', token: 'tok' },
-		]);
-		expect(mail.sent).toHaveLength(1);
+	it('ignores case, spaces and dashes when typing', async () => {
+		const { code, cookie } = await issue();
+		const typed = `${code.slice(0, 3)}-${code.slice(3)}`.toLowerCase();
+		expect(await signIn.verifyCode(cookie, ` ${typed} `)).toMatchObject({ ok: true });
 	});
 
-	it('stops at a failed bot check before any email', async () => {
-		const service = new SignInService(db, new FakeTurnstileClient(false));
-		expect(await service.requestLink(request())).toEqual({ error: 'bot', sent: false });
+	it('does not work from another browser or without a cookie', async () => {
+		const { code, cookie } = await issue();
+		const [id] = cookie.split('.');
+		expect(await signIn.verifyCode(`${id}.${'0'.repeat(64)}`, code)).toEqual({
+			error: 'code_invalid',
+			ok: false,
+		});
+		expect(await signIn.verifyCode(undefined, code)).toEqual({ error: 'code_expired', ok: false });
+		expect(await signIn.verifyCode('garbage', code)).toEqual({ error: 'code_expired', ok: false });
+	});
+
+	it('expires', async () => {
+		const { code, cookie } = await issue();
+		const later = Date.now() + SignInService.CODE_TTL_MS + 1;
+		expect(await signIn.verifyCode(cookie, code, later)).toEqual({
+			error: 'code_expired',
+			ok: false,
+		});
+	});
+
+	it('locks after five wrong tries, even with the right code', async () => {
+		const { code, cookie } = await issue();
+		for (let i = 0; i < SignInService.CODE_ATTEMPTS; i++) {
+			expect(await signIn.verifyCode(cookie, 'AAAAAA')).toEqual({
+				error: 'code_invalid',
+				ok: false,
+			});
+		}
+		expect(await signIn.verifyCode(cookie, code)).toEqual({ error: 'code_locked', ok: false });
+		expect(await signIn.verifyCode(cookie, code)).toEqual({ error: 'code_invalid', ok: false });
+	});
+
+	it('counts parallel guesses against the same code', async () => {
+		const { code, cookie } = await issue();
+		const results = await Promise.all(
+			Array.from({ length: 12 }, () => signIn.verifyCode(cookie, 'AAAAAA'))
+		);
+		expect(results.filter((r) => !r.ok && r.error === 'code_invalid')).toHaveLength(
+			SignInService.CODE_ATTEMPTS
+		);
+		expect(await signIn.verifyCode(cookie, code)).toMatchObject({ ok: false });
+	});
+
+	it('gives an email that may not sign in a cookie and no email, answering like a wrong code', async () => {
+		const result = await signIn.requestCode(request({ email: 'eve@evil.com' }));
+		expect(result).toMatchObject({ error: null, sent: true });
+		expect(result.cookie).toMatch(/^[0-9a-f]+\.[0-9a-f]+$/);
 		expect(mail.sent).toHaveLength(0);
+		expect(await signIn.verifyCode(result.cookie!, 'ABCDEF')).toEqual({
+			error: 'code_invalid',
+			ok: false,
+		});
 	});
 
-	it('answers an unknown email like a known one, without sending', async () => {
-		expect(await signIn.requestLink(request({ email: 'eve@evil.com' }))).toEqual({
-			error: null,
-			sent: true,
+	it('caps live codes per address without issuing a new cookie', async () => {
+		for (let i = 0; i < SignInService.MAX_LIVE_CODES; i++) await signIn.requestCode(request());
+		const capped = await signIn.requestCode(request());
+		expect(capped).toEqual({ cookie: null, error: null, sent: true });
+		expect(mail.sent).toHaveLength(SignInService.MAX_LIVE_CODES);
+	});
+
+	it('asks Turnstile first and stops on a failed check', async () => {
+		const service = new SignInService(db, new FakeTurnstileClient(false));
+		expect(await service.requestCode(request())).toEqual({
+			cookie: null,
+			error: 'bot',
+			sent: false,
 		});
 		expect(mail.sent).toHaveLength(0);
 	});
 
 	it('refuses a different email than the Access identity, and a bad address', async () => {
-		expect(await signIn.requestLink(request({ accessEmail: 'bob@example.com' }))).toEqual({
+		expect(await signIn.requestCode(request({ accessEmail: 'bob@example.com' }))).toMatchObject({
 			error: 'mismatch',
-			sent: false,
 		});
-		expect(await signIn.requestLink(request({ email: 'nope' }))).toEqual({
+		expect(await signIn.requestCode(request({ email: 'nope' }))).toMatchObject({ error: 'send' });
+	});
+
+	it('drops the code when the email cannot be sent', async () => {
+		mail.deliver = () => Promise.reject(new Error('ses down'));
+		expect(await signIn.requestCode(request())).toEqual({
+			cookie: null,
 			error: 'send',
 			sent: false,
 		});
+		const rows = await db.select().from((await import('./schema')).authCodes);
+		expect(rows).toHaveLength(0);
+	});
+
+	it('needs a codeSecret', async () => {
+		Auth.configure({ ...Auth.config(), codeSecret: undefined });
+		await expect(signIn.issueCode('ada@example.com')).rejects.toThrow('codeSecret');
+	});
+
+	it('stores only digests, never the code', async () => {
+		const { code } = await issue();
+		const rows = await db.select().from((await import('./schema')).authCodes);
+		expect(JSON.stringify(rows)).not.toContain(code);
+		expect(rows[0].codeHash).toMatch(/^[0-9a-f]{64}$/);
 	});
 });
