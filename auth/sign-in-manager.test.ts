@@ -123,6 +123,28 @@ describe('requestCode', () => {
 	});
 });
 
+describe('confirmCode', () => {
+	it('returns the user without starting a session, and uses the code up', async () => {
+		const m = manager();
+		const { cookie } = await m.requestCode(request({ email: 'ada@example.com' }));
+		const code = codeIn(mail.sent.length - 1);
+		const result = await m.confirmCode(cookie!, code, null);
+		expect(result).toMatchObject({ ok: true, user: { email: 'ada@example.com' } });
+		if (!result.ok) return;
+		expect(await new SessionService(db).list(result.user.id)).toEqual([]);
+		expect(await m.confirmCode(cookie!, code, null)).toMatchObject({ error: 'code_invalid' });
+	});
+
+	it('refuses an address that may no longer sign in', async () => {
+		const { cookie } = await manager().requestCode(request());
+		const code = codeIn(mail.sent.length - 1);
+		expect(await manager({ isAllowed: () => false }).confirmCode(cookie!, code, null)).toEqual({
+			error: 'not_allowed',
+			ok: false,
+		});
+	});
+});
+
 describe('signInWithCode', () => {
 	async function codeFor(m: SignInManager, email = 'ada@example.com') {
 		const { cookie } = await m.requestCode(request({ email }));

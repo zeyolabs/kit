@@ -90,6 +90,9 @@ generate and apply a migration that adds `auth_codes` and drops `auth_tokens`, p
 `/auth/code` and `/auth/code/verify` (see step 5), and remove the `?token=` handling; `/auth/email` and
 `/auth/verify` no longer exist. Invite links are unchanged.
 
+A flow that grants its own credential (an OAuth consent page) calls `confirmCode(cookie, code, accessEmail)`
+instead of `signInWithCode`: it uses the code up and returns the user without starting a session.
+
 ### Sessions and confirming it's them
 
 `SignInManager` lists a user's live sessions with where they started (`listSessions`: address, user
