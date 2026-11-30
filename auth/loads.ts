@@ -6,7 +6,6 @@ import { AccountService } from './accounts/accounts';
 import { Auth } from './config';
 import { Login } from './login';
 import { AuthHandle } from './sessions/handle';
-import { Passkeys } from './sessions/passkeys/passkeys';
 import { SIGN_IN_TURNSTILE_ACTION, SignInService } from './sign-in';
 
 type LoadEvent = Pick<RequestEvent, 'locals' | 'url'>;
@@ -35,7 +34,7 @@ async function passkeysLoad(event: LoadEvent) {
 	const { session, user } = AuthHandle.locals(event as RequestEvent);
 	if (!session || !user) redirect(303, Auth.config().loginPath);
 	return {
-		fresh: Date.now() - session.createdAt <= Passkeys.FRESH_SESSION_MS,
+		fresh: SignInService.isFresh(session),
 		passkeys: await new SignInService(Auth.config().db()).listPasskeys(user.id),
 	};
 }

@@ -124,6 +124,17 @@ describe('email code flow', () => {
 		expect(jar.has('session')).toBe(false);
 	});
 
+	it('records the address and browser a code signs in from', async () => {
+		await call(event('/auth/code', { form: { email: 'ada@example.com' } }));
+		const verify = event('/auth/code/verify', { form: { code: sentCode() } });
+		verify.request.headers.set('user-agent', 'Firefox/200');
+		await call(verify);
+		const [session] = await signIn.listSessions(
+			(await signIn.findOrCreateUser('ada@example.com')).id
+		);
+		expect(session).toMatchObject({ ipAddress: '203.0.113.7', userAgent: 'Firefox/200' });
+	});
+
 	it('keeps the code page on a wrong code and leaves it after too many', async () => {
 		await call(event('/auth/code', { form: { email: 'ada@example.com' } }));
 		const code = sentCode();

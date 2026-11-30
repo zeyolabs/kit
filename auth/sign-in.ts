@@ -1,4 +1,4 @@
-import { and, eq, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, lt, ne, sql } from 'drizzle-orm';
 
 import type { ITurnstileClient } from '../cloudflare/turnstile/client';
 import type { AuthDb } from './config';
@@ -11,10 +11,27 @@ import { Schema } from '../utils/schema';
 import { Allowlist } from './allowlist';
 import { Auth } from './config';
 import { AuthEmails } from './emails';
-import { authCodes, passkeys, sessions, users } from './schema';
+import { type AuthCodePurpose, authCodes, passkeys, sessions, users } from './schema';
 
-export type AuthSession = { createdAt: number; expiresAt: number; id: string };
+export type AuthSession = {
+	createdAt: number;
+	expiresAt: number;
+	id: string;
+	reauthenticatedAt: number;
+};
+
+/** A live session as listed for its owner. */
+export type SessionInfo = {
+	createdAt: number;
+	expiresAt: number;
+	id: string;
+	ipAddress: null | string;
+	lastUsedAt: number;
+	userAgent: null | string;
+};
+
 export type AuthUser = { avatarUrl: null | string; email: string; id: number; name: string };
+export type SessionMeta = { ipAddress?: null | string; userAgent?: null | string };
 
 /** The `action` the sign-in form's Turnstile widget is rendered with (`turnstileAction` in the login data). */
 export const SIGN_IN_TURNSTILE_ACTION = 'sign-in';
@@ -29,6 +46,16 @@ export type EmailCodeRequest = {
 	ip: null | string;
 	/** The Turnstile token the widget put in the form. */
 	turnstileToken: string;
+};
+
+/** A code for someone already signed in: to confirm it's them, or to move to a new address. */
+export type UserCodeRequest = {
+	/** The address the account has now: what `change-email` codes are tied to. */
+	email: string;
+	/** Where a `change-email` code is sent. */
+	newEmail?: string;
+	purpose: Exclude<AuthCodePurpose, 'sign-in'>;
+	userId: number;
 };
 
 export type CodeFailure = Extract<LoginError, 'code_expired' | 'code_invalid' | 'code_locked'>;
@@ -60,6 +87,8 @@ export class SignInService {
 	static readonly MAX_LIVE_CODES = 3;
 	/** Session lifetime and sliding renewal: a session used with less than `RENEW_BELOW_MS` left
 	 *  is pushed out to a full `SESSION_LIFETIME_MS` again. */
+	/** How long after signing in, or confirming it's them again, sensitive actions are allowed. */
+	static readonly REAUTH_WINDOW_MS = 15 * 60 * 1000;
 	static readonly SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 
 	static readonly SESSION_RENEW_BELOW_MS = 15 * 24 * 60 * 60 * 1000;
@@ -73,6 +102,10 @@ export class SignInService {
 	static generateCode(): string {
 		const bytes = crypto.getRandomValues(new Uint8Array(SignInService.CODE_LENGTH));
 		return Array.from(bytes, (byte) => SignInService.CODE_ALPHABET[byte & 31]).join('');
+	}
+
+	static isFresh(session: Pick<AuthSession, 'reauthenticatedAt'>, now = Date.now()): boolean {
+		return now - session.reauthenticatedAt <= SignInService.REAUTH_WINDOW_MS;
 	}
 
 	static needsRenewal(expiresAt: number, now: number): boolean {
@@ -108,7 +141,7 @@ export class SignInService {
 
 	/** Inserts a session (hashed secret) and returns the `<id>.<secret>` cookie value. Also clears the
 	 *  user's expired rows, so the table doesn't grow forever. */
-	async createSession(userId: number, now = Date.now()) {
+	async createSession(userId: number, now = Date.now(), meta: SessionMeta = {}) {
 		const id = Crypto.getRandomSecret(16);
 		const secret = Crypto.getRandomSecret(32);
 		const expiresAt = now + SignInService.SESSION_LIFETIME_MS;
@@ -119,11 +152,23 @@ export class SignInService {
 			createdAt: now,
 			expiresAt,
 			id,
+			ipAddress: meta.ipAddress ?? null,
 			lastUsedAt: now,
+			reauthenticatedAt: now,
 			secretHash: await Crypto.hashSecret(secret),
+			userAgent: meta.userAgent ?? null,
 			userId,
 		});
 		return { expiresAt, id, token: `${id}.${secret}` };
+	}
+
+	/** Signs out every session of `userId` except `keepId`; returns how many ended. */
+	async deleteOtherSessions(userId: number, keepId: string): Promise<number> {
+		const deleted = await this.db
+			.delete(sessions)
+			.where(and(eq(sessions.userId, userId), ne(sessions.id, keepId)))
+			.returning({ id: sessions.id });
+		return deleted.length;
 	}
 
 	/** Deletes one of `userId`'s passkeys; `false` if it isn't theirs. */
@@ -137,6 +182,15 @@ export class SignInService {
 
 	async deleteSession(sessionId: string): Promise<void> {
 		await this.db.delete(sessions).where(eq(sessions.id, sessionId));
+	}
+
+	/** Signs out one of `userId`'s sessions; `false` if it isn't theirs. */
+	async deleteUserSession(userId: number, id: string): Promise<boolean> {
+		const deleted = await this.db
+			.delete(sessions)
+			.where(and(eq(sessions.id, id), eq(sessions.userId, userId)))
+			.returning({ id: sessions.id });
+		return deleted.length > 0;
 	}
 
 	async findOrCreateUser(email: string): Promise<AuthUser> {
@@ -163,15 +217,20 @@ export class SignInService {
 	}
 
 	/** A fresh code for `email` and the cookie value that binds it to this browser, or `null` when
-	 *  `email` already has `SignInService.MAX_LIVE_CODES` live ones. */
-	async issueCode(email: string, now = Date.now()) {
+	 *  `email` already has `SignInService.MAX_LIVE_CODES` live ones for this `purpose`. */
+	async issueCode(
+		email: string,
+		now = Date.now(),
+		options: { newEmail?: string; purpose?: AuthCodePurpose; userId?: number } = {}
+	) {
+		const purpose = options.purpose ?? 'sign-in';
 		await this.db
 			.delete(authCodes)
 			.where(and(eq(authCodes.email, email), lt(authCodes.expiresAt, now)));
 		const live = await this.db
 			.select({ id: authCodes.id })
 			.from(authCodes)
-			.where(eq(authCodes.email, email));
+			.where(and(eq(authCodes.email, email), eq(authCodes.purpose, purpose)));
 		if (live.length >= SignInService.MAX_LIVE_CODES) return null;
 
 		const id = Crypto.getRandomSecret(12);
@@ -183,7 +242,10 @@ export class SignInService {
 			email,
 			expiresAt: now + SignInService.CODE_TTL_MS,
 			id,
+			newEmail: options.newEmail ?? null,
+			purpose,
 			secretHash: await Crypto.hashSecret(secret),
+			userId: options.userId ?? null,
 		});
 		return { code, cookie: `${id}.${secret}`, id };
 	}
@@ -199,6 +261,30 @@ export class SignInService {
 			.from(passkeys)
 			.where(eq(passkeys.userId, userId))
 			.orderBy(passkeys.createdAt);
+	}
+
+	/** A signed-in user's live sessions, most recently used first. */
+	async listSessions(userId: number, now = Date.now()): Promise<SessionInfo[]> {
+		return this.db
+			.select({
+				createdAt: sessions.createdAt,
+				expiresAt: sessions.expiresAt,
+				id: sessions.id,
+				ipAddress: sessions.ipAddress,
+				lastUsedAt: sessions.lastUsedAt,
+				userAgent: sessions.userAgent,
+			})
+			.from(sessions)
+			.where(and(eq(sessions.userId, userId), gt(sessions.expiresAt, now)))
+			.orderBy(desc(sessions.lastUsedAt));
+	}
+
+	/** Records that the session just proved who it is again (a confirmed code or passkey). */
+	async markReauthenticated(sessionId: string, now = Date.now()): Promise<void> {
+		await this.db
+			.update(sessions)
+			.set({ reauthenticatedAt: now })
+			.where(eq(sessions.id, sessionId));
 	}
 
 	async recordPasskeyUse(id: string, signCount: number, now = Date.now()): Promise<void> {
@@ -268,6 +354,44 @@ export class SignInService {
 		return { cookie: issued.cookie, error: null, sent: true };
 	}
 
+	/**
+	 * A code for someone who is already signed in, bound to them and to what it is for. The caller
+	 * sets `cookie` under its own name (so it can't be mistaken for a sign-in code) and passes the
+	 * same `purpose` and `userId` to `verifyCode`. A `change-email` code goes to `newEmail`.
+	 */
+	async requestUserCode(
+		input: UserCodeRequest
+	): Promise<{ cookie: null | string; error: 'limited' | 'send' | null }> {
+		const to = input.newEmail ?? input.email;
+		const issued = await this.issueCode(input.email, Date.now(), {
+			newEmail: input.newEmail,
+			purpose: input.purpose,
+			userId: input.userId,
+		});
+		if (!issued) return { cookie: null, error: 'limited' };
+		try {
+			const { emailBrand, emailFrom } = Auth.config();
+			await Auth.config()
+				.email()
+				.deliver({
+					from: emailFrom,
+					fromName: emailBrand.name,
+					to,
+					...AuthEmails.code(emailBrand, {
+						code: issued.code,
+						email: to,
+						expiresInMinutes: SignInService.CODE_TTL_MS / 60_000,
+						purpose: input.purpose,
+					}),
+				});
+		} catch (err) {
+			await this.db.delete(authCodes).where(eq(authCodes.id, issued.id));
+			logger.error(err, { op: `auth.code.${input.purpose}.send` });
+			return { cookie: null, error: 'send' };
+		}
+		return { cookie: issued.cookie, error: null };
+	}
+
 	async savePasskey(
 		userId: number,
 		name: string,
@@ -293,29 +417,38 @@ export class SignInService {
 		if (!row || !(await Crypto.verifySecret(split.secret, row.session.secretHash))) return null;
 		if (row.session.expiresAt <= now) return null;
 		const { avatarUrl, email, id, name } = row.user;
-		const { createdAt, expiresAt } = row.session;
+		const { createdAt, expiresAt, reauthenticatedAt } = row.session;
 		return {
-			session: { createdAt, expiresAt, id: row.session.id },
+			session: { createdAt, expiresAt, id: row.session.id, reauthenticatedAt },
 			user: { avatarUrl, email, id, name },
 		};
 	}
 
 	/**
-	 * Uses a code up and returns its email. Every try counts against the code in the database, so
+	 * Uses a code up and returns its email. `purpose` and `userId` must match what the code was
+	 * issued for. Every try counts against the code in the database, so
 	 * guesses are capped per code however they are spread over requests; a decoy, a used code and a
 	 * wrong secret all answer `code_invalid`.
 	 */
 	async verifyCode(
 		cookie: string | undefined,
 		input: unknown,
-		now = Date.now()
-	): Promise<{ email: string; ok: true } | { error: CodeFailure; ok: false }> {
+		options: { now?: number; purpose?: AuthCodePurpose; userId?: number } = {}
+	): Promise<
+		| { email: string; newEmail: null | string; ok: true; userId: null | number }
+		| { error: CodeFailure; ok: false }
+	> {
+		const now = options.now ?? Date.now();
 		const split = cookie ? SignInService.splitToken(cookie) : null;
 		if (!split) return { error: 'code_expired', ok: false };
 		const [row] = await this.db.select().from(authCodes).where(eq(authCodes.id, split.id)).limit(1);
 		if (!row || !(await Crypto.verifySecret(split.secret, row.secretHash))) {
 			return { error: 'code_invalid', ok: false };
 		}
+		const wrongFlow =
+			row.purpose !== (options.purpose ?? 'sign-in') ||
+			(options.userId !== undefined && row.userId !== options.userId);
+		if (wrongFlow) return { error: 'code_invalid', ok: false };
 		if (row.expiresAt <= now) {
 			await this.db.delete(authCodes).where(eq(authCodes.id, row.id));
 			return { error: 'code_expired', ok: false };
@@ -338,7 +471,7 @@ export class SignInService {
 			.where(eq(authCodes.id, row.id))
 			.returning({ id: authCodes.id });
 		return deleted.length > 0
-			? { email: row.email, ok: true }
+			? { email: row.email, newEmail: row.newEmail, ok: true, userId: row.userId }
 			: { error: 'code_invalid', ok: false };
 	}
 }

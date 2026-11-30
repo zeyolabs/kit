@@ -82,6 +82,21 @@ generate and apply a migration that adds `auth_codes` and drops `auth_tokens`, p
 `/auth/code` and `/auth/code/verify` (see step 5), and remove the `?token=` handling; `/auth/email` and
 `/auth/verify` no longer exist. Invite links are unchanged.
 
+### Sessions and confirming it's them
+
+`SignInService` also lists a user's live sessions with where they started (`listSessions`: address,
+user agent, last used), ends one or all the others (`deleteUserSession`, `deleteOtherSessions`), and
+tracks when a session last proved who it is: `session.reauthenticatedAt` is set at sign-in and by
+`markReauthenticated`, and `SignInService.isFresh(session)` is true for `REAUTH_WINDOW_MS` (15
+minutes) after. Adding a passkey needs a fresh session.
+
+To confirm it's them (or to move to a new address) with a code, an app calls
+`requestUserCode({ email, purpose: 'reauth' | 'change-email', newEmail?, userId })`, stores the
+returned `cookie` under its own name, and passes the typed code, the cookie, the same `purpose` and
+`userId` to `verifyCode`. A code only works for the purpose and user it was issued for, and never as
+a sign-in code. On success, call `markReauthenticated`, or (for `change-email`) update the user's
+address once the account still has `email`.
+
 ### Accounts and policies
 
 Accounts own resources; users reach them through a membership. Resource tables carry

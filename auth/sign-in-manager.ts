@@ -202,7 +202,7 @@ export class SignInManager {
 	private sessionUser(fresh: boolean): AuthUser | Response {
 		const { session, user } = AuthHandle.locals(this.event);
 		if (!session || !user) return json({ message: 'Sign in first' }, { status: 401 });
-		if (fresh && Date.now() - session.createdAt > Passkeys.FRESH_SESSION_MS) {
+		if (fresh && !SignInService.isFresh(session)) {
 			return json(
 				{ message: 'For security, sign in again before adding a passkey', reauth: true },
 				{ status: 403 }
@@ -223,7 +223,10 @@ export class SignInManager {
 	}
 
 	private async startSession(user: AuthUser): Promise<void> {
-		const { expiresAt, token } = await this.signIn.createSession(user.id);
+		const { expiresAt, token } = await this.signIn.createSession(user.id, Date.now(), {
+			ipAddress: this.event.getClientAddress(),
+			userAgent: this.event.request.headers.get('user-agent')?.slice(0, 512) ?? null,
+		});
 		this.event.cookies.set(Auth.config().cookieName, token, {
 			...SignInService.cookieAttributes,
 			domain: Auth.config().cookieDomain,

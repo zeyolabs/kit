@@ -31,10 +31,14 @@ export const sessions = sqliteTable(
 			.$defaultFn(() => Date.now()),
 		expiresAt: integer('expires_at').notNull(),
 		id: text('id').primaryKey(),
+		ipAddress: text('ip_address'),
 		lastUsedAt: integer('last_used_at')
 			.notNull()
 			.$defaultFn(() => Date.now()),
+		/** When this session last proved who it is (sign-in, or a re-verify); 0 for rows from before. */
+		reauthenticatedAt: integer('reauthenticated_at').notNull().default(0),
 		secretHash: text('secret_hash').notNull(),
+		userAgent: text('user_agent'),
 		userId: integer('user_id')
 			.notNull()
 			.references(() => users.id),
@@ -42,7 +46,10 @@ export const sessions = sqliteTable(
 	(table) => [index('sessions_user_id_idx').on(table.userId)]
 );
 
-/** Emailed sign-in codes. The browser that asked holds `<id>.<secret>` in a cookie, so a code
+export const AuthCodePurposes = ['sign-in', 'reauth', 'change-email'] as const;
+export type AuthCodePurpose = (typeof AuthCodePurposes)[number];
+
+/** Emailed codes. The browser that asked holds `<id>.<secret>` in a cookie, so a code
  *  only works there; only HMACs of the code and sha256 of the secret are stored. */
 export const authCodes = sqliteTable(
 	'auth_codes',
@@ -53,7 +60,12 @@ export const authCodes = sqliteTable(
 		email: text('email').notNull(),
 		expiresAt: integer('expires_at').notNull(),
 		id: text('id').primaryKey(),
+		/** Where a `change-email` code is sent; `email` stays the address the account has now. */
+		newEmail: text('new_email'),
+		purpose: text('purpose', { enum: AuthCodePurposes }).notNull().default('sign-in'),
 		secretHash: text('secret_hash').notNull(),
+		/** Set for `reauth` and `change-email`: the signed-in user the code is for. */
+		userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
 	},
 	(table) => [index('auth_codes_email_idx').on(table.email)]
 );
