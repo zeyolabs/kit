@@ -1,7 +1,8 @@
 import type { EmailBrand } from '../utils/email';
-import type { CodeMessage } from './config';
 
 import { renderEmail, renderEmailText } from '../utils/email';
+
+type CodeMessage = { code: string; email: string; expiresInMinutes: number };
 
 /** The sign-in email: a code to type on the page that asked. */
 function codeEmail(brand: EmailBrand, message: CodeMessage) {

@@ -14,12 +14,6 @@ import { Allowlist } from './allowlist';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AuthDb = BaseSQLiteDatabase<'async', any, any>;
 
-export type CodeMessage = {
-	code: string;
-	email: string;
-	expiresInMinutes: number;
-};
-
 export type AuthConfig = {
 	/** The app's permission keys and what plain members get (see `accounts/permissions.ts`). */
 	accounts: PermissionCatalogue;
