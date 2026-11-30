@@ -37,6 +37,8 @@ export type EmailSection =
 export type EmailParams = {
 	badge?: string;
 	brand: EmailBrand;
+	/** A short code to type somewhere else, shown large under the intro. */
+	code?: string;
 	cta?: { href: string; label: string };
 	eyebrow: string;
 	footnote?: string;
@@ -119,6 +121,7 @@ export function renderEmail(params: EmailParams): string {
 								</table>
 								<h1 style="font-family:${FONT};font-size:26px;font-weight:700;color:${INK};letter-spacing:-0.03em;line-height:1.25;margin:16px 0 12px;">${e(params.heading)}</h1>
 								${params.intro.map((p) => `<p style="font-family:${FONT};font-size:14.5px;line-height:1.6;color:#4b5563;margin:0 0 12px;">${e(p)}</p>`).join('\n\t\t\t\t\t\t\t\t')}
+								${params.code ? `<p style="font-family:'SFMono-Regular',Menlo,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:0.3em;color:${INK};background:#f3f4f6;border-radius:8px;text-align:center;padding:16px 8px;margin:8px 0 12px;">${e(params.code)}</p>` : ''}
 							</td></tr>
 
 							<tr><td style="padding:12px 36px 8px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr><td style="border-top:1px solid ${RULE};height:1px;font-size:0;line-height:0;">&nbsp;</td></tr></table></td></tr>
@@ -155,6 +158,7 @@ export function renderEmail(params: EmailParams): string {
 /** The same content as plain text, for clients that don't show HTML and as the multipart fallback. */
 export function renderEmailText(params: EmailParams): string {
 	const out: string[] = [params.heading, '', ...params.intro.flatMap((p) => [p, ''])];
+	if (params.code) out.push(params.code, '');
 	for (const section of params.sections) {
 		if (section.title) out.push(section.title.toUpperCase());
 		if ('rows' in section) {

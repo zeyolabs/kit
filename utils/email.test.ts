@@ -59,3 +59,16 @@ describe('renderEmailText', () => {
 		expect(text).toContain('Delivery info: https://example.com/delivery?a=1&b=2');
 	});
 });
+
+describe('code block', () => {
+	const withCode = { ...params, code: 'AB<3>7Z' };
+
+	it('shows an escaped code in the HTML and on its own line in the text', () => {
+		expect(renderEmail(withCode)).toContain('AB&lt;3&gt;7Z');
+		expect(renderEmailText(withCode)).toContain('\nAB<3>7Z\n');
+	});
+
+	it('renders nothing extra without one', () => {
+		expect(renderEmail(params)).not.toContain('letter-spacing:0.3em');
+	});
+});

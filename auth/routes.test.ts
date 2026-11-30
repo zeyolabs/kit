@@ -43,6 +43,7 @@ beforeEach(async () => {
 	Auth.configure({
 		accounts: CATALOGUE,
 		appName: 'Example',
+		codeSecret: () => 'test-code-secret',
 		db: () => db,
 		email: () => mail,
 		emailBrand: BRAND,
@@ -129,6 +130,74 @@ describe('magic link flow', () => {
 			event('/auth/email', { form: { email: 'ada@example.com' }, origin: 'https://evil.com' })
 		);
 		expect((response as Response).status).toBe(403);
+	});
+});
+
+describe('email code flow', () => {
+	const sentCode = (i = 0) => /^[A-Z2-9]{6}$/m.exec(mail.sent[i].text!)![0];
+
+	it('emails a code that signs in once, from the browser that asked', async () => {
+		const location = await call(
+			event('/auth/code', { form: { email: 'Ada@Example.com', next: '/orders' } })
+		);
+		expect(location).toBe('/login?code=1&next=%2Forders');
+		expect(mail.sent).toHaveLength(1);
+		expect(jar.get('session_code')).toMatch(/^[0-9a-f]+\.[0-9a-f]+$/);
+
+		const code = sentCode();
+		expect(
+			await call(
+				event('/auth/code/verify', { form: { code: code.toLowerCase(), next: '/orders' } })
+			)
+		).toBe('/orders');
+		expect(jar.get('session')).toMatch(/^[0-9a-f]+\.[0-9a-f]+$/);
+		expect(jar.has('session_code')).toBe(false);
+
+		jar.clear();
+		expect(await call(event('/auth/code/verify', { form: { code } }))).toBe(
+			'/login?error=code_expired'
+		);
+		expect(jar.has('session')).toBe(false);
+	});
+
+	it('keeps the code page on a wrong code and leaves it after too many', async () => {
+		await call(event('/auth/code', { form: { email: 'ada@example.com' } }));
+		const code = sentCode();
+		for (let i = 0; i < SignInService.CODE_ATTEMPTS; i++) {
+			expect(await call(event('/auth/code/verify', { form: { code: 'AAAAAA' } }))).toBe(
+				'/login?error=code_invalid&code=1'
+			);
+		}
+		expect(await call(event('/auth/code/verify', { form: { code } }))).toBe(
+			'/login?error=code_locked'
+		);
+		expect(jar.has('session')).toBe(false);
+	});
+
+	it('answers an unknown email the same way without sending anything', async () => {
+		expect(await call(event('/auth/code', { form: { email: 'eve@evil.com' } }))).toBe(
+			'/login?code=1'
+		);
+		expect(mail.sent).toHaveLength(0);
+		expect(await call(event('/auth/code/verify', { form: { code: 'ABCDEF' } }))).toBe(
+			'/login?error=code_invalid&code=1'
+		);
+	});
+
+	it('refuses cross-site posts', async () => {
+		const response = await call(
+			event('/auth/code', { form: { email: 'ada@example.com' }, origin: 'https://evil.com' })
+		);
+		expect((response as Response).status).toBe(403);
+	});
+
+	it('lets the login page know a code is waiting', async () => {
+		const { AuthLoads } = await import('./loads');
+		const data = AuthLoads.login({
+			locals: { accessEmail: null, session: null, user: null },
+			url: new URL('/login?code=1', ORIGIN),
+		} as never);
+		expect(data).toMatchObject({ codeSent: true, sent: false });
 	});
 });
 

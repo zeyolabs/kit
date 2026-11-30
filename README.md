@@ -40,7 +40,7 @@ Everything in `auth/` is one of the four layers (see `CLAUDE.md`):
 - **Libraries** (static functions): `Passkeys` (the WebAuthn checks), `Allowlist`, `Permissions`,
   `AuthEmails`, `Login`, `AuthHandle` and `AccountHandle` (the hooks), and `Auth.configure` for the config.
 
-Passwordless sign-in: an emailed magic link or a passkey. No passwords anywhere. Sessions are
+Passwordless sign-in: an emailed magic link, an emailed code or a passkey. No passwords anywhere. Sessions are
 `<id>.<secret>` cookies (sha256 at rest, 30 days, sliding); magic links are single-use and expire
 in 15 minutes; passkeys are verified server-side (ES256/RS256, user verification required).
 
@@ -68,6 +68,12 @@ in 15 minutes; passkeys are verified server-side (ES256/RS256, user verification
 4. Routes: `src/routes/auth/[...path]/+server.ts` is
    `export { POST } from '@zeyolabs/kit/auth/routes';`, and the login page's `+page.server.ts` is
    `export const load = AuthLoads.login;` (from `@zeyolabs/kit/auth/loads`).
+   **Codes instead of links:** set `codeSecret: () => env().AUTH_CODE_SECRET` in `Auth.configure` (a server-side
+   key; the 6-character code is HMAC'd with it) and have the login page post `email` to `/auth/code`,
+   then show a code field (`AuthLoads.login` returns `codeSent` once `?code=1` is set) that posts `code`
+   to `/auth/code/verify`. The code works only in the browser that asked (a cookie), once, for 10
+   minutes, and 5 wrong tries lock it. An email that may not sign in gets the same answer and no mail.
+   Needs the `auth_codes` table from `schema.ts` too.
 5. The login page (the app's own markup) posts `email` to `/auth/email`; with `?token=` it shows a
    button posting `token` to `/auth/verify` (so mail scanners can't use the link); its passkey
    button calls `PasskeyClient.signIn()` from `@zeyolabs/kit/auth/sessions/passkeys/client`. A settings page

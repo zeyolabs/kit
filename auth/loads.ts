@@ -22,6 +22,7 @@ function loginLoad(event: LoadEvent) {
 	const { turnstile } = Auth.config();
 	return {
 		accessEmail,
+		codeSent: params.has('code'),
 		error: Login.errorMessage(params.get('error')),
 		next,
 		sent: params.has('sent'),

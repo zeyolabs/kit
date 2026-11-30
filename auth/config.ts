@@ -14,6 +14,12 @@ import { Allowlist } from './allowlist';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AuthDb = BaseSQLiteDatabase<'async', any, any>;
 
+export type CodeMessage = {
+	code: string;
+	email: string;
+	expiresInMinutes: number;
+};
+
 export type MagicLinkMessage = {
 	/** The email the link was requested for (already lower-cased). */
 	email: string;
@@ -26,6 +32,9 @@ export type AuthConfig = {
 	accounts: PermissionCatalogue;
 	/** Shown by the browser's passkey prompt and in the magic-link email. */
 	appName: string;
+	/** Server-side key the emailed sign-in codes are HMAC'd with (a secret, not the code length's
+	 *  worth of entropy alone). Only needed to sign in with codes. */
+	codeSecret?: () => string;
 	/** Share the session cookie with every subdomain of this domain (e.g. `example.com` for
 	 *  `app.example.com` and `mcp.example.com`), so one sign-in covers them all. Every subdomain's
 	 *  server then receives the cookie, so only set it when you control all of them. Default:

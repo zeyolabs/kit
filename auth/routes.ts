@@ -6,6 +6,8 @@ import { SignInManager } from './sign-in-manager';
 //   src/routes/auth/[...path]/+server.ts:  export { POST } from '@zeyolabs/kit/auth/routes';
 //
 //   POST /auth/email                  form {email, next}  -> emails a link, 303 login?sent=1
+//   POST /auth/code                   form {email, next}  -> emails a code, 303 login?code=1
+//   POST /auth/code/verify            form {code, next}   -> uses the code, signs in, 303 next
 //   POST /auth/verify                 form {token, next}  -> uses the link, signs in, 303 next
 //   POST /auth/logout                 form                -> 303 login
 //   POST /auth/passkey/login-options  json                -> request options
@@ -19,6 +21,8 @@ import { SignInManager } from './sign-in-manager';
 // scanners that prefetch links can't burn the token or sign anyone in.
 
 const handlers: Record<string, (manager: SignInManager) => Promise<Response> | Response> = {
+	code: (m) => m.codeRequest(),
+	'code/verify': (m) => m.codeVerify(),
 	email: (m) => m.emailLink(),
 	'invite/accept': (m) => m.acceptInvite(),
 	logout: (m) => m.logout(),

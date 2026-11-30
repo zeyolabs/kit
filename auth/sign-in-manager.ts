@@ -53,6 +53,42 @@ export class SignInManager {
 		redirect(303, Auth.config().accountHome(account.slug));
 	}
 
+	async codeRequest(): Promise<never> {
+		const form = await this.event.request.formData();
+		const next = Login.safeNext(form.get('next'));
+		const { cookie, error } = await this.signIn.requestCode({
+			accessEmail: AuthHandle.locals(this.event).accessEmail,
+			email: form.get('email'),
+			hostname: this.event.url.hostname,
+			ip: this.event.getClientAddress(),
+			turnstileToken: String(form.get('turnstileToken') ?? ''),
+		});
+		if (cookie) {
+			this.event.cookies.set(this.codeCookie(), cookie, {
+				...SignInService.cookieAttributes,
+				maxAge: SignInService.CODE_TTL_MS / 1000,
+				path: '/auth',
+				sameSite: 'strict',
+			});
+		}
+		this.toLogin(error, next, { code: !error });
+	}
+
+	async codeVerify(): Promise<never> {
+		const form = await this.event.request.formData();
+		const next = Login.safeNext(form.get('next'));
+		const result = await this.signIn.verifyCode(
+			this.event.cookies.get(this.codeCookie()),
+			form.get('code')
+		);
+		if (!result.ok) this.toLogin(result.error, next, { code: result.error === 'code_invalid' });
+		this.event.cookies.delete(this.codeCookie(), { path: '/auth' });
+		const refused = await this.refusal(result.email);
+		if (refused) this.toLogin(refused, next);
+		await this.startSession(await this.signIn.findOrCreateUser(result.email));
+		redirect(303, next);
+	}
+
 	async emailLink(): Promise<never> {
 		const form = await this.event.request.formData();
 		const next = Login.safeNext(form.get('next'));
@@ -65,7 +101,7 @@ export class SignInManager {
 			origin: this.event.url.origin,
 			turnstileToken: String(form.get('turnstileToken') ?? ''),
 		});
-		this.toLogin(error, next, sent);
+		this.toLogin(error, next, { sent });
 	}
 
 	async logout(): Promise<never> {
@@ -170,6 +206,10 @@ export class SignInManager {
 		return `${Auth.config().cookieName}_challenge`;
 	}
 
+	private codeCookie(): string {
+		return `${Auth.config().cookieName}_code`;
+	}
+
 	/** Checks a would-be session user against the allowlist and the Access identity. */
 	private refusal(email: string): Promise<LoginError | null> {
 		return SignInService.refusal(email, AuthHandle.locals(this.event).accessEmail);
@@ -226,10 +266,15 @@ export class SignInManager {
 		return challenge;
 	}
 
-	private toLogin(error: LoginError | null, next: string, sent = false): never {
+	private toLogin(
+		error: LoginError | null,
+		next: string,
+		state: { code?: boolean; sent?: boolean } = {}
+	): never {
 		const params = new URLSearchParams();
 		if (error) params.set('error', error);
-		if (sent) params.set('sent', '1');
+		if (state.sent) params.set('sent', '1');
+		if (state.code) params.set('code', '1');
 		if (next !== '/') params.set('next', next);
 		const query = params.toString();
 		redirect(303, `${Auth.config().loginPath}${query ? `?${query}` : ''}`);

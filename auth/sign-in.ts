@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
+import { and, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
 
 import type { ITurnstileClient } from '../cloudflare/turnstile/client';
 import type { AuthDb } from './config';
@@ -11,7 +11,7 @@ import { Schema } from '../utils/schema';
 import { Allowlist } from './allowlist';
 import { Auth } from './config';
 import { AuthEmails } from './emails';
-import { authTokens, passkeys, sessions, users } from './schema';
+import { authCodes, authTokens, passkeys, sessions, users } from './schema';
 
 export type AuthSession = { createdAt: number; expiresAt: number; id: string };
 export type AuthUser = { avatarUrl: null | string; email: string; id: number; name: string };
@@ -34,6 +34,10 @@ export type EmailLinkRequest = {
 	turnstileToken: string;
 };
 
+export type EmailCodeRequest = Omit<EmailLinkRequest, 'next' | 'origin'>;
+
+export type CodeFailure = Extract<LoginError, 'code_expired' | 'code_invalid' | 'code_locked'>;
+
 /**
  * Everything that proves who someone is, in one service: sessions, emailed single-use links,
  * passkey credentials and the users behind them. Framework-agnostic: it takes the db, so a plain
@@ -46,6 +50,11 @@ export type EmailLinkRequest = {
  * can't both sign in.
  */
 export class SignInService {
+	static readonly CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+	/** Wrong guesses one code survives, however many requests they come in: 5 of 2^30. */
+	static readonly CODE_ATTEMPTS = 5;
+	static readonly CODE_LENGTH = 6;
+	static readonly CODE_TTL_MS = 10 * 60 * 1000;
 	/** Session cookie: host-only unless the app sets `cookieDomain`, `secure` always (browsers
 	 *  treat localhost as secure). */
 	static readonly cookieAttributes = {
@@ -56,6 +65,7 @@ export class SignInService {
 	} as const;
 	static readonly LINK_TTL_MS = 15 * 60 * 1000;
 	/** Unused, unexpired links allowed per email at once: stops someone flooding an inbox. */
+	static readonly MAX_LIVE_CODES = 3;
 	static readonly MAX_LIVE_LINKS = 3;
 	/** Session lifetime and sliding renewal: a session used with less than `RENEW_BELOW_MS` left
 	 *  is pushed out to a full `SESSION_LIFETIME_MS` again. */
@@ -68,8 +78,21 @@ export class SignInService {
 		private readonly turnstile: ITurnstileClient | null = null
 	) {}
 
+	/** Six characters of a 32-symbol alphabet without look-alikes: 30 bits, no modulo bias. */
+	static generateCode(): string {
+		const bytes = crypto.getRandomValues(new Uint8Array(SignInService.CODE_LENGTH));
+		return Array.from(bytes, (byte) => SignInService.CODE_ALPHABET[byte & 31]).join('');
+	}
+
 	static needsRenewal(expiresAt: number, now: number): boolean {
 		return expiresAt - now < SignInService.SESSION_RENEW_BELOW_MS;
+	}
+
+	/** Case, spaces and dashes don't matter when typing a code. */
+	static normaliseCode(input: unknown): string {
+		return String(input ?? '')
+			.toUpperCase()
+			.replace(/[\s-]/g, '');
 	}
 
 	/** Checks an email against the allowlist and the Access identity. */
@@ -84,6 +107,12 @@ export class SignInService {
 		const parts = token.split('.');
 		if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
 		return { id: parts[0], secret: parts[1] };
+	}
+
+	private static codeDigest(id: string, code: string): Promise<string> {
+		const secret = Auth.config().codeSecret?.();
+		if (!secret) throw new Error('Auth.configure() needs codeSecret to sign in with codes');
+		return Crypto.hmacSha256(secret, `${id}:${code}`);
 	}
 
 	/** Uses a token up and returns its email, or `null` if it is unknown, used or expired. */
@@ -159,6 +188,32 @@ export class SignInService {
 		return user;
 	}
 
+	/** A fresh code for `email` and the cookie value that binds it to this browser, or `null` when
+	 *  `email` already has `SignInService.MAX_LIVE_CODES` live ones. */
+	async issueCode(email: string, now = Date.now()) {
+		await this.db
+			.delete(authCodes)
+			.where(and(eq(authCodes.email, email), lt(authCodes.expiresAt, now)));
+		const live = await this.db
+			.select({ id: authCodes.id })
+			.from(authCodes)
+			.where(eq(authCodes.email, email));
+		if (live.length >= SignInService.MAX_LIVE_CODES) return null;
+
+		const id = Crypto.getRandomSecret(12);
+		const secret = Crypto.getRandomSecret(32);
+		const code = SignInService.generateCode();
+		await this.db.insert(authCodes).values({
+			codeHash: await SignInService.codeDigest(id, code),
+			createdAt: now,
+			email,
+			expiresAt: now + SignInService.CODE_TTL_MS,
+			id,
+			secretHash: await Crypto.hashSecret(secret),
+		});
+		return { code, cookie: `${id}.${secret}`, id };
+	}
+
 	/** A fresh token for `email`, or `null` when it already has `SignInService.MAX_LIVE_LINKS` live ones. */
 	async issueLink(email: string, now = Date.now()): Promise<null | string> {
 		// Housekeeping first: used or expired rows for this email are never needed again.
@@ -211,6 +266,58 @@ export class SignInService {
 			.set({ expiresAt, lastUsedAt: now })
 			.where(eq(sessions.id, sessionId));
 		return expiresAt;
+	}
+
+	/**
+	 * The "email me a code" form, like `requestLink` but the code is typed on the page that asked.
+	 * An email that may not sign in gets a cookie for a code that doesn't exist, so the answer
+	 * doesn't reveal the allowlist; `cookie` is `null` when nothing new was issued.
+	 */
+	async requestCode(
+		input: EmailCodeRequest
+	): Promise<{ cookie: null | string; error: LoginError | null; sent: boolean }> {
+		if (this.turnstile) {
+			const human = await this.turnstile.verify({
+				action: SIGN_IN_TURNSTILE_ACTION,
+				hostname: input.hostname,
+				ip: input.ip,
+				token: input.turnstileToken,
+			});
+			if (!human) return { cookie: null, error: 'bot', sent: false };
+		}
+		const parsed = Schema.Email.safeParse(input.email);
+		if (!parsed.success) return { cookie: null, error: 'send', sent: false };
+		const email = parsed.data;
+
+		const refused = await SignInService.refusal(email, input.accessEmail);
+		if (refused === 'not_allowed') {
+			const decoy = `${Crypto.getRandomSecret(12)}.${Crypto.getRandomSecret(32)}`;
+			return { cookie: decoy, error: null, sent: true };
+		}
+		if (refused) return { cookie: null, error: refused, sent: false };
+
+		const issued = await this.issueCode(email);
+		if (!issued) return { cookie: null, error: null, sent: true };
+		try {
+			const { emailBrand, emailFrom } = Auth.config();
+			await Auth.config()
+				.email()
+				.deliver({
+					from: emailFrom,
+					fromName: emailBrand.name,
+					to: email,
+					...AuthEmails.code(emailBrand, {
+						code: issued.code,
+						email,
+						expiresInMinutes: SignInService.CODE_TTL_MS / 60_000,
+					}),
+				});
+		} catch (err) {
+			await this.db.delete(authCodes).where(eq(authCodes.id, issued.id));
+			logger.error(err, { op: 'auth.code.send' });
+			return { cookie: null, error: 'send', sent: false };
+		}
+		return { cookie: issued.cookie, error: null, sent: true };
 	}
 
 	/**
@@ -295,5 +402,47 @@ export class SignInService {
 			session: { createdAt, expiresAt, id: row.session.id },
 			user: { avatarUrl, email, id, name },
 		};
+	}
+
+	/**
+	 * Uses a code up and returns its email. Every try counts against the code in the database, so
+	 * guesses are capped per code however they are spread over requests; a decoy, a used code and a
+	 * wrong secret all answer `code_invalid`.
+	 */
+	async verifyCode(
+		cookie: string | undefined,
+		input: unknown,
+		now = Date.now()
+	): Promise<{ email: string; ok: true } | { error: CodeFailure; ok: false }> {
+		const split = cookie ? SignInService.splitToken(cookie) : null;
+		if (!split) return { error: 'code_expired', ok: false };
+		const [row] = await this.db.select().from(authCodes).where(eq(authCodes.id, split.id)).limit(1);
+		if (!row || !(await Crypto.verifySecret(split.secret, row.secretHash))) {
+			return { error: 'code_invalid', ok: false };
+		}
+		if (row.expiresAt <= now) {
+			await this.db.delete(authCodes).where(eq(authCodes.id, row.id));
+			return { error: 'code_expired', ok: false };
+		}
+
+		const [counted] = await this.db
+			.update(authCodes)
+			.set({ attempts: sql`${authCodes.attempts} + 1` })
+			.where(and(eq(authCodes.id, row.id), lt(authCodes.attempts, SignInService.CODE_ATTEMPTS)))
+			.returning({ attempts: authCodes.attempts });
+		if (!counted) {
+			await this.db.delete(authCodes).where(eq(authCodes.id, row.id));
+			return { error: 'code_locked', ok: false };
+		}
+
+		const digest = await SignInService.codeDigest(row.id, SignInService.normaliseCode(input));
+		if (!Crypto.timingSafeEquals(digest, row.codeHash)) return { error: 'code_invalid', ok: false };
+		const deleted = await this.db
+			.delete(authCodes)
+			.where(eq(authCodes.id, row.id))
+			.returning({ id: authCodes.id });
+		return deleted.length > 0
+			? { email: row.email, ok: true }
+			: { error: 'code_invalid', ok: false };
 	}
 }

@@ -56,6 +56,22 @@ export const authTokens = sqliteTable(
 	(table) => [index('auth_tokens_email_idx').on(table.email)]
 );
 
+/** Emailed sign-in codes. The browser that asked holds `<id>.<secret>` in a cookie, so a code
+ *  only works there; only HMACs of the code and sha256 of the secret are stored. */
+export const authCodes = sqliteTable(
+	'auth_codes',
+	{
+		attempts: integer('attempts').notNull().default(0),
+		codeHash: text('code_hash').notNull(),
+		createdAt: integer('created_at').notNull(),
+		email: text('email').notNull(),
+		expiresAt: integer('expires_at').notNull(),
+		id: text('id').primaryKey(),
+		secretHash: text('secret_hash').notNull(),
+	},
+	(table) => [index('auth_codes_email_idx').on(table.email)]
+);
+
 /** WebAuthn credentials. `publicKey` is a COSE key; rows saved before @simplewebauthn hold SEC1
  *  (ES256) or PKCS#1 (RS256), converted when read. */
 export const passkeys = sqliteTable(
