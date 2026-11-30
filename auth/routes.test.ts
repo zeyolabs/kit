@@ -135,6 +135,20 @@ describe('email code flow', () => {
 		expect(session).toMatchObject({ ipAddress: '203.0.113.7', userAgent: 'Firefox/200' });
 	});
 
+	it('still signs in when the client address is unknown', async () => {
+		await call(event('/auth/code', { form: { email: 'ada@example.com' } }));
+		const verify = event('/auth/code/verify', { form: { code: sentCode() } });
+		verify.getClientAddress = () => {
+			throw new Error('no address');
+		};
+		await call(verify);
+		expect(jar.has('session')).toBe(true);
+		const [session] = await signIn.listSessions(
+			(await signIn.findOrCreateUser('ada@example.com')).id
+		);
+		expect(session.ipAddress).toBeNull();
+	});
+
 	it('keeps the code page on a wrong code and leaves it after too many', async () => {
 		await call(event('/auth/code', { form: { email: 'ada@example.com' } }));
 		const code = sentCode();

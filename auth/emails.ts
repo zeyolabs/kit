@@ -28,7 +28,6 @@ const CODE_COPY = {
 	},
 } as const;
 
-/** The code email: a code to type on the page that asked. */
 function codeEmail(brand: EmailBrand, message: CodeMessage) {
 	const copy = CODE_COPY[message.purpose ?? 'sign-in'];
 	const heading = copy.heading(brand.name);

@@ -125,7 +125,6 @@ describe('email codes', () => {
 			email: 'ada@example.com',
 			newEmail: null,
 			ok: true,
-			userId: null,
 		});
 		expect(await signIn.verifyCode(cookie, code)).toEqual({ error: 'code_invalid', ok: false });
 	});
@@ -335,7 +334,6 @@ describe('codes for a signed-in user', () => {
 			email: 'ada@example.com',
 			newEmail: null,
 			ok: true,
-			userId,
 		});
 	});
 
@@ -375,6 +373,18 @@ describe('codes for a signed-in user', () => {
 		expect(await signIn.verifyCode(cookie!, code, { purpose: 'reauth', userId })).toMatchObject({
 			ok: true,
 		});
+	});
+
+	it('refuses a user code verified without naming the user', async () => {
+		const { cookie } = await signIn.requestUserCode({
+			email: 'ada@example.com',
+			purpose: 'reauth',
+			userId,
+		});
+		const code = codeIn();
+		// @ts-expect-error -- a reauth code must be verified with its user
+		const result = await signIn.verifyCode(cookie!, code, { purpose: 'reauth' });
+		expect(result).toEqual({ error: 'code_invalid', ok: false });
 	});
 
 	it('does not let a sign-in code stand in for a reauth code', async () => {

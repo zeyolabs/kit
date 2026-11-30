@@ -48,14 +48,16 @@ export type EmailCodeRequest = {
 	turnstileToken: string;
 };
 
-/** A code for someone already signed in: to confirm it's them, or to move to a new address. */
-export type UserCodeRequest = {
+/** What a code is for: signing in, or (for someone already signed in) confirming it's them or
+ *  moving to a new address. The last two are bound to the user, so a code can't be used by another. */
+export type CodeBinding =
+	| { newEmail?: string; purpose: 'change-email'; userId: number }
+	| { purpose: 'reauth'; userId: number }
+	| { purpose?: 'sign-in' };
+
+export type UserCodeRequest = Extract<CodeBinding, { userId: number }> & {
 	/** The address the account has now: what `change-email` codes are tied to. */
 	email: string;
-	/** Where a `change-email` code is sent. */
-	newEmail?: string;
-	purpose: Exclude<AuthCodePurpose, 'sign-in'>;
-	userId: number;
 };
 
 export type CodeFailure = Extract<LoginError, 'code_expired' | 'code_invalid' | 'code_locked'>;
@@ -85,10 +87,12 @@ export class SignInService {
 		secure: true,
 	} as const;
 	static readonly MAX_LIVE_CODES = 3;
+	/** How long after signing in, or confirming it's them again, sensitive actions are allowed: a
+	 *  stolen session cookie can't quietly plant a lasting credential. */
+	static readonly REAUTH_WINDOW_MS = 15 * 60 * 1000;
+
 	/** Session lifetime and sliding renewal: a session used with less than `RENEW_BELOW_MS` left
 	 *  is pushed out to a full `SESSION_LIFETIME_MS` again. */
-	/** How long after signing in, or confirming it's them again, sensitive actions are allowed. */
-	static readonly REAUTH_WINDOW_MS = 15 * 60 * 1000;
 	static readonly SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 
 	static readonly SESSION_RENEW_BELOW_MS = 15 * 24 * 60 * 60 * 1000;
@@ -217,12 +221,9 @@ export class SignInService {
 	}
 
 	/** A fresh code for `email` and the cookie value that binds it to this browser, or `null` when
-	 *  `email` already has `SignInService.MAX_LIVE_CODES` live ones for this `purpose`. */
-	async issueCode(
-		email: string,
-		now = Date.now(),
-		options: { newEmail?: string; purpose?: AuthCodePurpose; userId?: number } = {}
-	) {
+	 *  `email` already has `SignInService.MAX_LIVE_CODES` live ones for this purpose. */
+	async issueCode(email: string, options: CodeBinding & { now?: number } = {}) {
+		const now = options.now ?? Date.now();
 		const purpose = options.purpose ?? 'sign-in';
 		await this.db
 			.delete(authCodes)
@@ -242,10 +243,10 @@ export class SignInService {
 			email,
 			expiresAt: now + SignInService.CODE_TTL_MS,
 			id,
-			newEmail: options.newEmail ?? null,
+			newEmail: 'newEmail' in options ? (options.newEmail ?? null) : null,
 			purpose,
 			secretHash: await Crypto.hashSecret(secret),
-			userId: options.userId ?? null,
+			userId: 'userId' in options ? options.userId : null,
 		});
 		return { code, cookie: `${id}.${secret}`, id };
 	}
@@ -332,23 +333,7 @@ export class SignInService {
 
 		const issued = await this.issueCode(email);
 		if (!issued) return { cookie: null, error: null, sent: true };
-		try {
-			const { emailBrand, emailFrom } = Auth.config();
-			await Auth.config()
-				.email()
-				.deliver({
-					from: emailFrom,
-					fromName: emailBrand.name,
-					to: email,
-					...AuthEmails.code(emailBrand, {
-						code: issued.code,
-						email,
-						expiresInMinutes: SignInService.CODE_TTL_MS / 60_000,
-					}),
-				});
-		} catch (err) {
-			await this.db.delete(authCodes).where(eq(authCodes.id, issued.id));
-			logger.error(err, { op: 'auth.code.send' });
+		if (!(await this.deliverCode(issued, email, 'sign-in'))) {
 			return { cookie: null, error: 'send', sent: false };
 		}
 		return { cookie: issued.cookie, error: null, sent: true };
@@ -362,33 +347,12 @@ export class SignInService {
 	async requestUserCode(
 		input: UserCodeRequest
 	): Promise<{ cookie: null | string; error: 'limited' | 'send' | null }> {
-		const to = input.newEmail ?? input.email;
-		const issued = await this.issueCode(input.email, Date.now(), {
-			newEmail: input.newEmail,
-			purpose: input.purpose,
-			userId: input.userId,
-		});
+		const { email, ...binding } = input;
+		const issued = await this.issueCode(email, binding);
 		if (!issued) return { cookie: null, error: 'limited' };
-		try {
-			const { emailBrand, emailFrom } = Auth.config();
-			await Auth.config()
-				.email()
-				.deliver({
-					from: emailFrom,
-					fromName: emailBrand.name,
-					to,
-					...AuthEmails.code(emailBrand, {
-						code: issued.code,
-						email: to,
-						expiresInMinutes: SignInService.CODE_TTL_MS / 60_000,
-						purpose: input.purpose,
-					}),
-				});
-		} catch (err) {
-			await this.db.delete(authCodes).where(eq(authCodes.id, issued.id));
-			logger.error(err, { op: `auth.code.${input.purpose}.send` });
+		const to = 'newEmail' in input && input.newEmail ? input.newEmail : email;
+		if (!(await this.deliverCode(issued, to, input.purpose)))
 			return { cookie: null, error: 'send' };
-		}
 		return { cookie: issued.cookie, error: null };
 	}
 
@@ -409,19 +373,23 @@ export class SignInService {
 		const split = SignInService.splitToken(token);
 		if (!split) return null;
 		const [row] = await this.db
-			.select({ session: sessions, user: users })
+			.select({
+				secretHash: sessions.secretHash,
+				session: {
+					createdAt: sessions.createdAt,
+					expiresAt: sessions.expiresAt,
+					id: sessions.id,
+					reauthenticatedAt: sessions.reauthenticatedAt,
+				},
+				user: { avatarUrl: users.avatarUrl, email: users.email, id: users.id, name: users.name },
+			})
 			.from(sessions)
 			.innerJoin(users, eq(users.id, sessions.userId))
 			.where(eq(sessions.id, split.id))
 			.limit(1);
-		if (!row || !(await Crypto.verifySecret(split.secret, row.session.secretHash))) return null;
+		if (!row || !(await Crypto.verifySecret(split.secret, row.secretHash))) return null;
 		if (row.session.expiresAt <= now) return null;
-		const { avatarUrl, email, id, name } = row.user;
-		const { createdAt, expiresAt, reauthenticatedAt } = row.session;
-		return {
-			session: { createdAt, expiresAt, id: row.session.id, reauthenticatedAt },
-			user: { avatarUrl, email, id, name },
-		};
+		return { session: row.session, user: row.user };
 	}
 
 	/**
@@ -433,10 +401,9 @@ export class SignInService {
 	async verifyCode(
 		cookie: string | undefined,
 		input: unknown,
-		options: { now?: number; purpose?: AuthCodePurpose; userId?: number } = {}
+		options: CodeBinding & { now?: number } = {}
 	): Promise<
-		| { email: string; newEmail: null | string; ok: true; userId: null | number }
-		| { error: CodeFailure; ok: false }
+		{ email: string; newEmail: null | string; ok: true } | { error: CodeFailure; ok: false }
 	> {
 		const now = options.now ?? Date.now();
 		const split = cookie ? SignInService.splitToken(cookie) : null;
@@ -445,9 +412,10 @@ export class SignInService {
 		if (!row || !(await Crypto.verifySecret(split.secret, row.secretHash))) {
 			return { error: 'code_invalid', ok: false };
 		}
+		const purpose = options.purpose ?? 'sign-in';
+		const boundUser = 'userId' in options ? options.userId : null;
 		const wrongFlow =
-			row.purpose !== (options.purpose ?? 'sign-in') ||
-			(options.userId !== undefined && row.userId !== options.userId);
+			row.purpose !== purpose || (purpose !== 'sign-in' && row.userId !== boundUser);
 		if (wrongFlow) return { error: 'code_invalid', ok: false };
 		if (row.expiresAt <= now) {
 			await this.db.delete(authCodes).where(eq(authCodes.id, row.id));
@@ -471,7 +439,36 @@ export class SignInService {
 			.where(eq(authCodes.id, row.id))
 			.returning({ id: authCodes.id });
 		return deleted.length > 0
-			? { email: row.email, newEmail: row.newEmail, ok: true, userId: row.userId }
+			? { email: row.email, newEmail: row.newEmail, ok: true }
 			: { error: 'code_invalid', ok: false };
+	}
+
+	/** Emails an issued code; if that fails the code is dropped, so no live code goes unsent. */
+	private async deliverCode(
+		issued: { code: string; id: string },
+		to: string,
+		purpose: AuthCodePurpose
+	): Promise<boolean> {
+		try {
+			const { emailBrand, emailFrom } = Auth.config();
+			await Auth.config()
+				.email()
+				.deliver({
+					from: emailFrom,
+					fromName: emailBrand.name,
+					to,
+					...AuthEmails.code(emailBrand, {
+						code: issued.code,
+						email: to,
+						expiresInMinutes: SignInService.CODE_TTL_MS / 60_000,
+						purpose,
+					}),
+				});
+			return true;
+		} catch (err) {
+			await this.db.delete(authCodes).where(eq(authCodes.id, issued.id));
+			logger.error(err, { op: `auth.code.${purpose}.send` });
+			return false;
+		}
 	}
 }

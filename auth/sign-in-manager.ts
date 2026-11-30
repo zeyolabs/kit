@@ -60,7 +60,7 @@ export class SignInManager {
 			accessEmail: AuthHandle.locals(this.event).accessEmail,
 			email: form.get('email'),
 			hostname: this.event.url.hostname,
-			ip: this.event.getClientAddress(),
+			ip: this.clientAddress(),
 			turnstileToken: String(form.get('turnstileToken') ?? ''),
 		});
 		if (cookie) {
@@ -180,6 +180,15 @@ export class SignInManager {
 		return `${Auth.config().cookieName}_challenge`;
 	}
 
+	// getClientAddress() throws when the address is unknown (wrangler dev, LAN peers).
+	private clientAddress(): null | string {
+		try {
+			return this.event.getClientAddress();
+		} catch {
+			return null;
+		}
+	}
+
 	private codeCookie(): string {
 		return `${Auth.config().cookieName}_code`;
 	}
@@ -224,7 +233,7 @@ export class SignInManager {
 
 	private async startSession(user: AuthUser): Promise<void> {
 		const { expiresAt, token } = await this.signIn.createSession(user.id, Date.now(), {
-			ipAddress: this.event.getClientAddress(),
+			ipAddress: this.clientAddress(),
 			userAgent: this.event.request.headers.get('user-agent')?.slice(0, 512) ?? null,
 		});
 		this.event.cookies.set(Auth.config().cookieName, token, {

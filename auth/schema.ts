@@ -35,7 +35,7 @@ export const sessions = sqliteTable(
 		lastUsedAt: integer('last_used_at')
 			.notNull()
 			.$defaultFn(() => Date.now()),
-		/** When this session last proved who it is (sign-in, or a re-verify); 0 for rows from before. */
+		/** When this session last proved who it is (sign-in, or a re-verify); 0 means never. */
 		reauthenticatedAt: integer('reauthenticated_at').notNull().default(0),
 		secretHash: text('secret_hash').notNull(),
 		userAgent: text('user_agent'),
