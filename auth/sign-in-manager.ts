@@ -110,6 +110,22 @@ export class SignInManager {
 		};
 	}
 
+	/**
+	 * Uses up a code from `requestCode` and returns the user it belongs to (created if new), without
+	 * starting a session: for a flow that grants its own credential, such as an OAuth consent.
+	 */
+	async confirmCode(
+		cookie: string | undefined,
+		code: unknown,
+		accessEmail: null | string
+	): Promise<{ error: LoginError; ok: false } | { ok: true; user: AuthUser }> {
+		const verified = await this.codes().verify(cookie, code);
+		if (!verified.ok) return verified;
+		const refused = await this.refusal(verified.email, accessEmail);
+		if (refused) return { error: refused, ok: false };
+		return { ok: true, user: await this.users.findOrCreate(verified.email) };
+	}
+
 	deletePasskey(userId: number, id: string) {
 		return this.passkeys.delete(userId, id);
 	}
@@ -223,11 +239,8 @@ export class SignInManager {
 		code: unknown,
 		options: { accessEmail: null | string; meta?: SessionMeta }
 	): Promise<SignInResult> {
-		const verified = await this.codes().verify(cookie, code);
-		if (!verified.ok) return verified;
-		const refused = await this.refusal(verified.email, options.accessEmail);
-		if (refused) return { error: refused, ok: false };
-		return this.start(await this.users.findOrCreate(verified.email), options.meta);
+		const confirmed = await this.confirmCode(cookie, code, options.accessEmail);
+		return confirmed.ok ? this.start(confirmed.user, options.meta) : confirmed;
 	}
 
 	/** Verifies a passkey assertion and starts a session. Throws a `PasskeyError` if it doesn't verify. */
