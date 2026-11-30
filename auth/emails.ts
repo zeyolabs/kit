@@ -1,31 +1,9 @@
 import type { EmailBrand } from '../utils/email';
-import type { CodeMessage, MagicLinkMessage } from './config';
+import type { CodeMessage } from './config';
 
 import { renderEmail, renderEmailText } from '../utils/email';
 
-/** The sign-in email: subject, HTML and plain text. */
-function magicLinkEmail(brand: EmailBrand, message: MagicLinkMessage) {
-	const params = {
-		brand,
-		cta: { href: message.url, label: `Sign in to ${brand.name}` },
-		eyebrow: 'Sign in',
-		footnote: `If you didn't ask to sign in, ignore this email: nobody can use the link without access to your inbox.`,
-		heading: `Sign in to ${brand.name}`,
-		intro: [
-			`Use the button below to sign in as ${message.email}.`,
-			`The link works once and expires in ${message.expiresInMinutes} minutes.`,
-		],
-		preheader: `Your sign-in link for ${brand.name}`,
-		sections: [],
-	};
-	return {
-		html: renderEmail(params),
-		subject: `Sign in to ${brand.name}`,
-		text: renderEmailText(params),
-	};
-}
-
-/** The sign-in email with a code to type instead of a link to open. */
+/** The sign-in email: a code to type on the page that asked. */
 function codeEmail(brand: EmailBrand, message: CodeMessage) {
 	const params = {
 		brand,
@@ -76,5 +54,4 @@ function inviteEmail(
 export const AuthEmails = {
 	code: codeEmail,
 	invite: inviteEmail,
-	magicLink: magicLinkEmail,
 };

@@ -6,7 +6,6 @@ export type LoginError =
 	| 'code_expired'
 	| 'code_invalid'
 	| 'code_locked'
-	| 'expired'
 	| 'mismatch'
 	| 'not_allowed'
 	| 'passkey'
@@ -17,10 +16,9 @@ const LOGIN_ERRORS: Record<LoginError, string> = {
 	code_expired: 'That code has expired. Request a new one.',
 	code_invalid: 'That code is not right. Check it and try again.',
 	code_locked: 'Too many wrong codes. Request a new one.',
-	expired: 'That sign-in link has expired or was already used. Request a new one.',
 	mismatch: 'Sign in with the same email you used for Cloudflare Access.',
 	not_allowed: 'That email is not allowed to sign in here.',
-	passkey: 'That passkey could not be verified. Try again or use an email link.',
+	passkey: 'That passkey could not be verified. Try again or use an email code.',
 	send: 'We could not send the email. Check the address and try again.',
 };
 

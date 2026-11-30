@@ -32,7 +32,7 @@ Publishing uses npm trusted publishing: the package's npmjs.com settings trust t
 Everything in `auth/` is one of the four layers (see `CLAUDE.md`):
 
 - **Services** (take the db, build with `new X(db)`): `SignInService` (`sign-in`: sessions, emailed
-  links, passkey credentials, users, and the email-link form with its optional bot check) and
+  codes, passkey credentials, users, and the email-code form with its optional bot check) and
   `AccountService` (`accounts/accounts`: accounts, members, policies and invites).
 - **Clients:** `TurnstileClient` (`@zeyolabs/kit/cloudflare/turnstile`); `StreamClient` (`@zeyolabs/kit/cloudflare/stream`, signed Cloudflare Stream player URLs); `PasskeyClient` in the browser.
 - **Managers:** `SignInManager` (`sign-in-manager`) runs one `/auth/*` request: cookies, redirects and
@@ -40,16 +40,19 @@ Everything in `auth/` is one of the four layers (see `CLAUDE.md`):
 - **Libraries** (static functions): `Passkeys` (the WebAuthn checks), `Allowlist`, `Permissions`,
   `AuthEmails`, `Login`, `AuthHandle` and `AccountHandle` (the hooks), and `Auth.configure` for the config.
 
-Passwordless sign-in: an emailed magic link, an emailed code or a passkey. No passwords anywhere. Sessions are
-`<id>.<secret>` cookies (sha256 at rest, 30 days, sliding); magic links are single-use and expire
-in 15 minutes; passkeys are verified server-side (ES256/RS256, user verification required).
+Passwordless sign-in: an emailed 6-character code or a passkey. No passwords, no links. Sessions are
+`<id>.<secret>` cookies (sha256 at rest, 30 days, sliding). A code works only in the browser that
+asked for it (a cookie), once, for 10 minutes; it is HMAC'd with `codeSecret`, 5 wrong tries lock it,
+and an email that may not sign in gets the same answer and no mail. Passkeys are verified
+server-side (ES256/RS256, user verification required).
 
 1. Tables: add `node_modules/@zeyolabs/kit/auth/schema.ts` to the app's drizzle-kit `schema` and
-   generate a migration (`users`, `sessions`, `auth_tokens`, `passkeys`).
+   generate a migration (`users`, `sessions`, `auth_codes`, `passkeys`).
 2. Config (`Auth.configure`), once at module scope (e.g. next to `EnvStore.configure(Secrets)`):
    ```ts
    Auth.configure({
    	appName: 'My app',
+   	codeSecret: () => envStore().secret('AUTH_CODE_SECRET'),
    	db: () => getDb(),
    	email: () =>
    		dev
@@ -68,16 +71,16 @@ in 15 minutes; passkeys are verified server-side (ES256/RS256, user verification
 4. Routes: `src/routes/auth/[...path]/+server.ts` is
    `export { POST } from '@zeyolabs/kit/auth/routes';`, and the login page's `+page.server.ts` is
    `export const load = AuthLoads.login;` (from `@zeyolabs/kit/auth/loads`).
-   **Codes instead of links:** set `codeSecret: () => env().AUTH_CODE_SECRET` in `Auth.configure` (a server-side
-   key; the 6-character code is HMAC'd with it) and have the login page post `email` to `/auth/code`,
-   then show a code field (`AuthLoads.login` returns `codeSent` once `?code=1` is set) that posts `code`
-   to `/auth/code/verify`. The code works only in the browser that asked (a cookie), once, for 10
-   minutes, and 5 wrong tries lock it. An email that may not sign in gets the same answer and no mail.
-   Needs the `auth_codes` table from `schema.ts` too.
-5. The login page (the app's own markup) posts `email` to `/auth/email`; with `?token=` it shows a
-   button posting `token` to `/auth/verify` (so mail scanners can't use the link); its passkey
-   button calls `PasskeyClient.signIn()` from `@zeyolabs/kit/auth/sessions/passkeys/client`. A settings page
-   uses `AuthLoads.passkeys` and `PasskeyClient.add(name)`, and posts `id` to `/auth/passkey/delete`.
+5. The login page (the app's own markup) posts `email` to `/auth/code`, then (`AuthLoads.login`
+   returns `codeSent` once `?code=1` is set) shows a code field that posts `code` to `/auth/code/verify`;
+   a wrong code returns to it with `?error=code_invalid`. Its passkey button calls
+   `PasskeyClient.signIn()` from `@zeyolabs/kit/auth/sessions/passkeys/client`. A settings page uses
+   `AuthLoads.passkeys` and `PasskeyClient.add(name)`, and posts `id` to `/auth/passkey/delete`.
+
+**Upgrading from the magic link:** sign-in by emailed link is gone. Add `codeSecret` to `Auth.configure`,
+generate and apply a migration that adds `auth_codes` and drops `auth_tokens`, point the login form at
+`/auth/code` and `/auth/code/verify` (see step 5), and remove the `?token=` handling; `/auth/email` and
+`/auth/verify` no longer exist. Invite links are unchanged.
 
 ### Accounts and policies
 

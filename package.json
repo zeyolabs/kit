@@ -1,7 +1,7 @@
 {
 	"name": "@zeyolabs/kit",
 	"version": "2026.11.6",
-	"description": "Shared SvelteKit-on-Cloudflare server toolkit: remote-function wrappers, passwordless auth (magic link + passkeys), email over Amazon SES, Cloudflare context, monitoring, storage clients, utils and the ESLint config.",
+	"description": "Shared SvelteKit-on-Cloudflare server toolkit: remote-function wrappers, passwordless auth (email codes + passkeys), email over Amazon SES, Cloudflare context, monitoring, storage clients, utils and the ESLint config.",
 	"type": "module",
 	"repository": {
 		"type": "git",

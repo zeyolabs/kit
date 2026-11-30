@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 
 import type { ITurnstileClient } from '../cloudflare/turnstile/client';
 import type { AuthDb } from './config';
@@ -11,43 +11,37 @@ import { Schema } from '../utils/schema';
 import { Allowlist } from './allowlist';
 import { Auth } from './config';
 import { AuthEmails } from './emails';
-import { authCodes, authTokens, passkeys, sessions, users } from './schema';
+import { authCodes, passkeys, sessions, users } from './schema';
 
 export type AuthSession = { createdAt: number; expiresAt: number; id: string };
 export type AuthUser = { avatarUrl: null | string; email: string; id: number; name: string };
 
-/** What the "email me a sign-in link" form asks for. */
 /** The `action` the sign-in form's Turnstile widget is rendered with (`turnstileAction` in the login data). */
 export const SIGN_IN_TURNSTILE_ACTION = 'sign-in';
 
-export type EmailLinkRequest = {
+/** What the "email me a code" form asks for. */
+export type EmailCodeRequest = {
 	/** The Access identity the visitor already has, if the app sits behind Access. */
 	accessEmail: null | string;
 	email: unknown;
 	/** The site's hostname, which the Turnstile token must have been solved on. */
 	hostname: string;
 	ip: null | string;
-	next: string;
-	/** The site's origin, for the link in the email. */
-	origin: string;
 	/** The Turnstile token the widget put in the form. */
 	turnstileToken: string;
 };
 
-export type EmailCodeRequest = Omit<EmailLinkRequest, 'next' | 'origin'>;
-
 export type CodeFailure = Extract<LoginError, 'code_expired' | 'code_invalid' | 'code_locked'>;
 
 /**
- * Everything that proves who someone is, in one service: sessions, emailed single-use links,
+ * Everything that proves who someone is, in one service: sessions, emailed single-use codes,
  * passkey credentials and the users behind them. Framework-agnostic: it takes the db, so a plain
  * Worker (no SvelteKit, no `configureAuth`) can use it too. With a `TurnstileClient`, the
- * email-link form is bot-checked before anything else.
+ * email form is bot-checked before anything else.
  *
- * Sessions: the cookie is `<id>.<secret>` and only the secret's sha256 is stored. Links: the
- * emailed secret is 256 random bits, only its sha256 is stored, so a leaked row can't be replayed;
- * one is consumed by a single atomic UPDATE, so two clicks (or a mail scanner racing the user)
- * can't both sign in.
+ * Sessions: the cookie is `<id>.<secret>` and only the secret's sha256 is stored. Codes: only an
+ * HMAC of the code is stored, and each is used up by a single atomic DELETE, so two requests can't
+ * both sign in.
  */
 export class SignInService {
 	static readonly CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -63,10 +57,7 @@ export class SignInService {
 		sameSite: 'lax',
 		secure: true,
 	} as const;
-	static readonly LINK_TTL_MS = 15 * 60 * 1000;
-	/** Unused, unexpired links allowed per email at once: stops someone flooding an inbox. */
 	static readonly MAX_LIVE_CODES = 3;
-	static readonly MAX_LIVE_LINKS = 3;
 	/** Session lifetime and sliding renewal: a session used with less than `RENEW_BELOW_MS` left
 	 *  is pushed out to a full `SESSION_LIFETIME_MS` again. */
 	static readonly SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
@@ -113,23 +104,6 @@ export class SignInService {
 		const secret = Auth.config().codeSecret?.();
 		if (!secret) throw new Error('Auth.configure() needs codeSecret to sign in with codes');
 		return Crypto.hmacSha256(secret, `${id}:${code}`);
-	}
-
-	/** Uses a token up and returns its email, or `null` if it is unknown, used or expired. */
-	async consumeLink(token: string, now = Date.now()): Promise<null | string> {
-		if (!/^[0-9a-f]{64}$/.test(token)) return null;
-		const [row] = await this.db
-			.update(authTokens)
-			.set({ usedAt: now })
-			.where(
-				and(
-					eq(authTokens.tokenHash, await Crypto.hashSecret(token)),
-					isNull(authTokens.usedAt),
-					gt(authTokens.expiresAt, now)
-				)
-			)
-			.returning({ email: authTokens.email });
-		return row?.email ?? null;
 	}
 
 	/** Inserts a session (hashed secret) and returns the `<id>.<secret>` cookie value. Also clears the
@@ -214,33 +188,6 @@ export class SignInService {
 		return { code, cookie: `${id}.${secret}`, id };
 	}
 
-	/** A fresh token for `email`, or `null` when it already has `SignInService.MAX_LIVE_LINKS` live ones. */
-	async issueLink(email: string, now = Date.now()): Promise<null | string> {
-		// Housekeeping first: used or expired rows for this email are never needed again.
-		await this.db
-			.delete(authTokens)
-			.where(
-				and(
-					eq(authTokens.email, email),
-					or(lt(authTokens.expiresAt, now), gt(authTokens.usedAt, 0))
-				)
-			);
-		const live = await this.db
-			.select({ tokenHash: authTokens.tokenHash })
-			.from(authTokens)
-			.where(eq(authTokens.email, email));
-		if (live.length >= SignInService.MAX_LIVE_LINKS) return null;
-
-		const token = Crypto.getRandomSecret(32);
-		await this.db.insert(authTokens).values({
-			createdAt: now,
-			email,
-			expiresAt: now + SignInService.LINK_TTL_MS,
-			tokenHash: await Crypto.hashSecret(token),
-		});
-		return token;
-	}
-
 	async listPasskeys(userId: number) {
 		return this.db
 			.select({
@@ -269,7 +216,8 @@ export class SignInService {
 	}
 
 	/**
-	 * The "email me a code" form, like `requestLink` but the code is typed on the page that asked.
+	 * The "email me a code" form: the bot check (when the app has Turnstile on), the allowlist and
+	 * Access identity, then a single-use code by email, typed on the page that asked.
 	 * An email that may not sign in gets a cookie for a code that doesn't exist, so the answer
 	 * doesn't reveal the allowlist; `cookie` is `null` when nothing new was issued.
 	 */
@@ -318,58 +266,6 @@ export class SignInService {
 			return { cookie: null, error: 'send', sent: false };
 		}
 		return { cookie: issued.cookie, error: null, sent: true };
-	}
-
-	/**
-	 * The "email me a sign-in link" form: the bot check (when the app has Turnstile on), the allowlist
-	 * and Access identity, then a single-use link by email. Unknown emails get the same answer as
-	 * known ones, so the form can't probe the allowlist. `error` is why nothing was sent; `sent` is
-	 * whether the page should say "check your email".
-	 */
-	async requestLink(input: EmailLinkRequest): Promise<{ error: LoginError | null; sent: boolean }> {
-		if (this.turnstile) {
-			const human = await this.turnstile.verify({
-				action: SIGN_IN_TURNSTILE_ACTION,
-				hostname: input.hostname,
-				ip: input.ip,
-				token: input.turnstileToken,
-			});
-			if (!human) return { error: 'bot', sent: false };
-		}
-		const parsed = Schema.Email.safeParse(input.email);
-		if (!parsed.success) return { error: 'send', sent: false };
-		const email = parsed.data;
-
-		const refused = await SignInService.refusal(email, input.accessEmail);
-		if (refused === 'not_allowed') return { error: null, sent: true };
-		if (refused) return { error: refused, sent: false };
-
-		const token = await this.issueLink(email);
-		if (token) {
-			const url = new URL(Auth.config().loginPath, input.origin);
-			url.searchParams.set('token', token);
-			if (input.next !== '/') url.searchParams.set('next', input.next);
-			try {
-				const message = {
-					email,
-					expiresInMinutes: SignInService.LINK_TTL_MS / 60_000,
-					url: url.href,
-				};
-				const { emailBrand, emailFrom } = Auth.config();
-				await Auth.config()
-					.email()
-					.deliver({
-						from: emailFrom,
-						fromName: emailBrand.name,
-						to: email,
-						...AuthEmails.magicLink(emailBrand, message),
-					});
-			} catch (err) {
-				logger.error(err, { op: 'auth.magic-link.send' });
-				return { error: 'send', sent: false };
-			}
-		}
-		return { error: null, sent: true };
 	}
 
 	async savePasskey(

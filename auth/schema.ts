@@ -42,20 +42,6 @@ export const sessions = sqliteTable(
 	(table) => [index('sessions_user_id_idx').on(table.userId)]
 );
 
-/** Magic-link tokens: sha256 of the emailed secret, single use, short-lived. Keyed by email rather
- *  than user, so a first sign-in can create the user only once the link is used. */
-export const authTokens = sqliteTable(
-	'auth_tokens',
-	{
-		createdAt: integer('created_at').notNull(),
-		email: text('email').notNull(),
-		expiresAt: integer('expires_at').notNull(),
-		tokenHash: text('token_hash').primaryKey(),
-		usedAt: integer('used_at'),
-	},
-	(table) => [index('auth_tokens_email_idx').on(table.email)]
-);
-
 /** Emailed sign-in codes. The browser that asked holds `<id>.<secret>` in a cookie, so a code
  *  only works there; only HMACs of the code and sha256 of the secret are stored. */
 export const authCodes = sqliteTable(

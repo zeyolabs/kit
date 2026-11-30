@@ -12,21 +12,18 @@ import { SIGN_IN_TURNSTILE_ACTION, SignInService } from './sign-in';
 type LoadEvent = Pick<RequestEvent, 'locals' | 'url'>;
 
 /** The login page's server load: `export { loginLoad as load } from '@zeyolabs/kit/auth/loads'`.
- *  A signed-in visitor goes straight on to `next`, unless they arrived with a link token. */
+ *  A signed-in visitor goes straight on to `next`. */
 function loginLoad(event: LoadEvent) {
 	const { accessEmail, user } = AuthHandle.locals(event as RequestEvent);
 	const params = event.url.searchParams;
 	const next = Login.safeNext(params.get('next') ?? '/');
-	const token = params.get('token');
-	if (user && !token) redirect(303, next);
+	if (user) redirect(303, next);
 	const { turnstile } = Auth.config();
 	return {
 		accessEmail,
 		codeSent: params.has('code'),
 		error: Login.errorMessage(params.get('error')),
 		next,
-		sent: params.has('sent'),
-		token,
 		turnstileAction: SIGN_IN_TURNSTILE_ACTION,
 		turnstileSiteKey: turnstile?.().siteKey() ?? null,
 	};

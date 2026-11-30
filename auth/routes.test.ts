@@ -25,8 +25,6 @@ const BRAND = {
 	name: 'Example',
 	supportEmail: 'help@example.com',
 };
-const sentLink = (i = 0) =>
-	new URL(/https:\/\/\S+?token=[0-9a-f]+[^\s"]*/.exec(mail.sent[i].text!)![0]);
 
 let db: AuthDb;
 let accounts: AccountService;
@@ -99,40 +97,6 @@ describe('Login.safeNext', () => {
 	});
 });
 
-describe('magic link flow', () => {
-	it('emails a link that signs in once', async () => {
-		const location = await call(
-			event('/auth/email', { form: { email: 'Ada@Example.com', next: '/orders' } })
-		);
-		expect(location).toBe('/login?sent=1&next=%2Forders');
-		expect(mail.sent).toHaveLength(1);
-		expect(mail.sent[0]).toMatchObject({ subject: 'Sign in to Example', to: 'ada@example.com' });
-		const link = sentLink();
-		expect(link.origin + link.pathname).toBe(`${ORIGIN}/login`);
-		const token = link.searchParams.get('token')!;
-
-		expect(await call(event('/auth/verify', { form: { next: '/orders', token } }))).toBe('/orders');
-		expect(jar.get('session')).toMatch(/^[0-9a-f]+\.[0-9a-f]+$/);
-
-		jar.clear();
-		expect(await call(event('/auth/verify', { form: { token } }))).toBe('/login?error=expired');
-		expect(jar.has('session')).toBe(false);
-	});
-
-	it('answers an unknown email the same way without sending anything', async () => {
-		const location = await call(event('/auth/email', { form: { email: 'eve@evil.com' } }));
-		expect(location).toBe('/login?sent=1');
-		expect(mail.sent).toHaveLength(0);
-	});
-
-	it('refuses cross-site posts', async () => {
-		const response = await call(
-			event('/auth/email', { form: { email: 'ada@example.com' }, origin: 'https://evil.com' })
-		);
-		expect((response as Response).status).toBe(403);
-	});
-});
-
 describe('email code flow', () => {
 	const sentCode = (i = 0) => /^[A-Z2-9]{6}$/m.exec(mail.sent[i].text!)![0];
 
@@ -197,15 +161,17 @@ describe('email code flow', () => {
 			locals: { accessEmail: null, session: null, user: null },
 			url: new URL('/login?code=1', ORIGIN),
 		} as never);
-		expect(data).toMatchObject({ codeSent: true, sent: false });
+		expect(data).toMatchObject({ codeSent: true });
+		expect(data).not.toHaveProperty('token');
 	});
 });
 
-describe('turnstile on the email form', () => {
+describe('turnstile on the code form', () => {
 	beforeEach(async () => {
 		Auth.configure({
 			accounts: CATALOGUE,
 			appName: 'Example',
+			codeSecret: () => 'test-code-secret',
 			db: () => db,
 			email: () => mail,
 			emailBrand: BRAND,
@@ -223,12 +189,12 @@ describe('turnstile on the email form', () => {
 			);
 	}
 
-	it('sends the link only when the token verifies', async () => {
+	it('sends the code only when the token verifies', async () => {
 		const fetch = siteverify(true);
 		const location = await call(
-			event('/auth/email', { form: { email: 'ada@example.com', turnstileToken: 'tok' } })
+			event('/auth/code', { form: { email: 'ada@example.com', turnstileToken: 'tok' } })
 		);
-		expect(location).toBe('/login?sent=1');
+		expect(location).toBe('/login?code=1');
 		expect(mail.sent).toHaveLength(1);
 		const body = fetch.mock.calls[0]![1]!.body as URLSearchParams;
 		expect(Object.fromEntries(body)).toEqual({
@@ -246,13 +212,13 @@ describe('turnstile on the email form', () => {
 				Response.json({ action: 'contact', hostname: 'app.example.com', success: true })
 			);
 		expect(
-			await call(event('/auth/email', { form: { email: 'ada@example.com', turnstileToken: 'x' } }))
+			await call(event('/auth/code', { form: { email: 'ada@example.com', turnstileToken: 'x' } }))
 		).toBe('/login?error=bot');
 		fetch.mockResolvedValue(
 			Response.json({ action: 'sign-in', hostname: 'evil.example.com', success: true })
 		);
 		expect(
-			await call(event('/auth/email', { form: { email: 'ada@example.com', turnstileToken: 'x' } }))
+			await call(event('/auth/code', { form: { email: 'ada@example.com', turnstileToken: 'x' } }))
 		).toBe('/login?error=bot');
 		expect(mail.sent).toHaveLength(0);
 		fetch.mockRestore();
@@ -260,12 +226,12 @@ describe('turnstile on the email form', () => {
 
 	it('refuses a missing or rejected token before any lookup or email', async () => {
 		const fetch = siteverify(false);
-		expect(await call(event('/auth/email', { form: { email: 'ada@example.com' } }))).toBe(
+		expect(await call(event('/auth/code', { form: { email: 'ada@example.com' } }))).toBe(
 			'/login?error=bot'
 		);
 		expect(fetch).not.toHaveBeenCalled();
 		expect(
-			await call(event('/auth/email', { form: { email: 'ada@example.com', turnstileToken: 'x' } }))
+			await call(event('/auth/code', { form: { email: 'ada@example.com', turnstileToken: 'x' } }))
 		).toBe('/login?error=bot');
 		expect(mail.sent).toHaveLength(0);
 		fetch.mockRestore();
@@ -297,6 +263,7 @@ describe('the handle', () => {
 		Auth.configure({
 			accounts: CATALOGUE,
 			appName: 'Example',
+			codeSecret: () => 'test-code-secret',
 			db: () => db,
 			email: () => mail,
 			emailBrand: BRAND,
