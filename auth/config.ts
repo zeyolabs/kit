@@ -4,7 +4,7 @@ import type { ITurnstileClient } from '../cloudflare/turnstile/client';
 import type { IMailClient } from '../email/base';
 import type { EmailBrand } from '../utils/email';
 import type { PermissionCatalogue } from './accounts/permissions';
-import type { AuthUser } from './sign-in';
+import type { AuthUser } from './types';
 
 import { AccountService } from './accounts/accounts';
 import { Allowlist } from './allowlist';

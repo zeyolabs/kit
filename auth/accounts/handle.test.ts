@@ -7,7 +7,7 @@ import type { AuthDb } from '../config';
 import { FakeMailClient } from '../../email/testing';
 import { createTestDb } from '../__fixtures__/db';
 import { Auth } from '../config';
-import { SignInService } from '../sign-in';
+import { UserService } from '../users';
 import { AccountService } from './accounts';
 import { AccountHandle } from './handle';
 
@@ -18,12 +18,12 @@ const catalogue = {
 
 let db: AuthDb;
 let accounts: AccountService;
-let signIn: SignInService;
+let users: UserService;
 
 beforeEach(async () => {
 	db = await createTestDb();
 	accounts = new AccountService(db, catalogue);
-	signIn = new SignInService(db);
+	users = new UserService(db);
 	Auth.configure({
 		accounts: {
 			memberPermissions: ['projects.read'],
@@ -71,8 +71,8 @@ describe('AccountHandle.slugFromRoute', () => {
 
 describe('AccountHandle.create', () => {
 	it('sets the membership for members and 404s for anyone else', async () => {
-		const ada = await signIn.findOrCreateUser('ada@example.com');
-		const eve = await signIn.findOrCreateUser('eve@example.com');
+		const ada = await users.findOrCreate('ada@example.com');
+		const eve = await users.findOrCreate('eve@example.com');
 		const { id } = await accounts.create({ name: 'Acme', slug: 'acme' });
 		await accounts.addMember(id, ada.id, 'member');
 		const handle = AccountHandle.create({ slug: () => 'acme' });
@@ -127,14 +127,14 @@ describe('Auth.configure owners', () => {
 		expect(await config.isAllowed('boss@example.com')).toBe(true);
 		expect(await config.isAllowed('stranger@example.com')).toBe(false);
 
-		const boss = await signIn.findOrCreateUser('boss@example.com');
+		const boss = await users.findOrCreate('boss@example.com');
 		await config.onSignIn?.(boss);
 		const shop = await accounts.findBySlug('shop');
 		expect(shop).not.toBeNull();
 		expect(await config.isAllowed('boss@example.com')).toBe(true);
 		expect(seen).toEqual(['boss@example.com']);
 
-		const other = await signIn.findOrCreateUser('other@example.com');
+		const other = await users.findOrCreate('other@example.com');
 		await config.onSignIn?.(other);
 		expect(seen).toEqual(['boss@example.com', 'other@example.com']);
 		const members = await accounts.listForUser(other.id);
@@ -153,8 +153,8 @@ describe('Auth.configure owners', () => {
 	});
 
 	it('does not promote an owner email that is already a member', async () => {
-		const first = await signIn.findOrCreateUser('first@example.com');
-		const dana = await signIn.findOrCreateUser('dana@example.com');
+		const first = await users.findOrCreate('first@example.com');
+		const dana = await users.findOrCreate('dana@example.com');
 		const shop = await accounts.create({ name: 'Shop', slug: 'shop' }, first.id);
 		await accounts.addMember(shop.id, dana.id, 'member');
 		Auth.configure({

@@ -4,7 +4,7 @@ import type { AuthDb } from '../config';
 import type { Membership } from './accounts';
 
 import { createTestDb } from '../__fixtures__/db';
-import { SignInService } from '../sign-in';
+import { UserService } from '../users';
 import { AccountService } from './accounts';
 
 const catalogue = {
@@ -15,7 +15,7 @@ const NOW = 1_800_000_000_000;
 
 let db: AuthDb;
 let accounts: AccountService;
-let signIn: SignInService;
+let users: UserService;
 let accountId: number;
 let ownerId: number;
 let bobId: number;
@@ -26,9 +26,9 @@ const member = async (userId: number) =>
 beforeEach(async () => {
 	db = await createTestDb();
 	accounts = new AccountService(db, catalogue);
-	signIn = new SignInService(db);
-	ownerId = (await signIn.findOrCreateUser('ada@example.com')).id;
-	bobId = (await signIn.findOrCreateUser('bob@example.com')).id;
+	users = new UserService(db);
+	ownerId = (await users.findOrCreate('ada@example.com')).id;
+	bobId = (await users.findOrCreate('bob@example.com')).id;
 	accountId = (await accounts.create({ name: 'Acme', slug: 'acme' }, ownerId, NOW)).id;
 	await accounts.addMember(accountId, bobId, 'member', NOW);
 });
@@ -63,7 +63,7 @@ describe('the last owner', () => {
 	it('only owners confer ownership, and nobody changes their own policy', async () => {
 		await accounts.setMemberPolicy(await member(ownerId), bobId, 'admin');
 		const admin = await member(bobId);
-		const carol = (await signIn.findOrCreateUser('carol@example.com')).id;
+		const carol = (await users.findOrCreate('carol@example.com')).id;
 		await accounts.addMember(accountId, carol, 'member');
 		await expect(accounts.setMemberPolicy(admin, carol, 'owner')).rejects.toThrow('owner');
 		await expect(accounts.setMemberPolicy(admin, ownerId, 'member')).rejects.toThrow('owner');
@@ -108,10 +108,10 @@ describe('invites', () => {
 		});
 		expect(await accounts.hasAccess('carol@example.com', NOW)).toBe(true);
 
-		const eve = await signIn.findOrCreateUser('eve@example.com');
+		const eve = await users.findOrCreate('eve@example.com');
 		await expect(accounts.acceptInvite(token, eve, NOW)).rejects.toThrow('carol@example.com');
 
-		const carol = await signIn.findOrCreateUser('carol@example.com');
+		const carol = await users.findOrCreate('carol@example.com');
 		expect(await accounts.acceptInvite(token, carol, NOW)).toMatchObject({ slug: 'acme' });
 		expect((await accounts.resolveMembership(accountId, carol.id))?.policy.key).toBe('member');
 		await expect(accounts.acceptInvite(token, carol, NOW)).rejects.toThrow(
@@ -140,7 +140,7 @@ describe('invites', () => {
 
 describe('ensureOwner', () => {
 	it('creates the account on first use and makes the user its owner', async () => {
-		const carolId = (await signIn.findOrCreateUser('carol@example.com')).id;
+		const carolId = (await users.findOrCreate('carol@example.com')).id;
 		const account = await accounts.ensureOwner({ name: 'Shop', slug: 'shop' }, carolId, NOW);
 		expect(account).toMatchObject({ name: 'Shop', slug: 'shop' });
 		const membership = await accounts.resolveMembership(account.id, carolId);
@@ -160,8 +160,8 @@ describe('ensureOwner', () => {
 	});
 
 	it('survives two requests creating the same account at once', async () => {
-		const aId = (await signIn.findOrCreateUser('a@example.com')).id;
-		const bId = (await signIn.findOrCreateUser('b@example.com')).id;
+		const aId = (await users.findOrCreate('a@example.com')).id;
+		const bId = (await users.findOrCreate('b@example.com')).id;
 		const [a, b] = await Promise.all([
 			accounts.ensureOwner({ name: 'New', slug: 'new-shop' }, aId, NOW),
 			accounts.ensureOwner({ name: 'New', slug: 'new-shop' }, bId, NOW),

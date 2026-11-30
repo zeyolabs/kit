@@ -31,14 +31,22 @@ Publishing uses npm trusted publishing: the package's npmjs.com settings trust t
 
 Everything in `auth/` is one of the four layers (see `CLAUDE.md`):
 
-- **Services** (take the db, build with `new X(db)`): `SignInService` (`sign-in`: sessions, emailed
-  codes, passkey credentials, users, and the email-code form with its optional bot check) and
+- **Services** (take the db, build with `new X(db)`, never send mail or read global config):
+  `SessionService` (`sessions/session-service`), `EmailCodeService` (`email-codes`, also takes the
+  `codeSecret`), `PasskeyService` (`sessions/passkey-service`), `UserService` (`users`) and
   `AccountService` (`accounts/accounts`: accounts, members, policies and invites).
-- **Clients:** `TurnstileClient` (`@zeyolabs/kit/cloudflare/turnstile`); `StreamClient` (`@zeyolabs/kit/cloudflare/stream`, signed Cloudflare Stream player URLs); `PasskeyClient` in the browser.
-- **Managers:** `SignInManager` (`sign-in-manager`) runs one `/auth/*` request: cookies, redirects and
-  the passkey ceremonies. `routes` is only its dispatch table; `loads` has the login, passkey and invite page loads.
-- **Libraries** (static functions): `Passkeys` (the WebAuthn checks), `Allowlist`, `Permissions`,
-  `AuthEmails`, `Login`, `AuthHandle` and `AccountHandle` (the hooks), and `Auth.configure` for the config.
+- **Clients:** `IMailClient` (`@zeyolabs/kit/email/*`), `TurnstileClient` (`@zeyolabs/kit/cloudflare/turnstile`); `StreamClient` (`@zeyolabs/kit/cloudflare/stream`, signed Cloudflare Stream player URLs); `PasskeyClient` in the browser.
+- **Managers:** `SignInManager` (`sign-in-manager`) runs the sign-in flows: the bot check, the
+  allowlist, issuing and emailing a code (dropping it if the email fails), signing in with a code or
+  a passkey, `authenticate` for a session cookie, and a user's sessions and passkeys. It is built
+  with `new SignInManager(deps)` and reads no global config, so a plain Worker can use it; an
+  app's edges build `deps` with `AuthDeps.fromConfig()`.
+- **Edges:** `AuthEndpoints` (`endpoints`) handles one `/auth/*` request: form and JSON parsing,
+  cookies and redirects, calling the manager. `routes` is its dispatch table, `loads` has the
+  login, passkey and invite page loads, and `AuthHandle` / `AccountHandle` are the hooks.
+- **Libraries** (static functions): `Passkeys` (the WebAuthn checks), `Codes`, `Tokens`,
+  `SessionPolicy` (lifetimes, freshness, cookie attributes), `Allowlist`, `Permissions`,
+  `AuthEmails`, `Login`, `AuthDeps` and `Auth.configure` for the config.
 
 Passwordless sign-in: an emailed 6-character code or a passkey. No passwords, no links. Sessions are
 `<id>.<secret>` cookies (sha256 at rest, 30 days, sliding). A code works only in the browser that
@@ -84,16 +92,16 @@ generate and apply a migration that adds `auth_codes` and drops `auth_tokens`, p
 
 ### Sessions and confirming it's them
 
-`SignInService` also lists a user's live sessions with where they started (`listSessions`: address,
-user agent, last used), ends one or all the others (`deleteUserSession`, `deleteOtherSessions`), and
-tracks when a session last proved who it is: `session.reauthenticatedAt` is set at sign-in and by
-`markReauthenticated`, and `SignInService.isFresh(session)` is true for `REAUTH_WINDOW_MS` (15
+`SignInManager` lists a user's live sessions with where they started (`listSessions`: address, user
+agent, last used), ends one or all the others (`endUserSession`, `endOtherSessions`), and tracks
+when a session last proved who it is: `session.reauthenticatedAt` is set at sign-in and by
+`markReauthenticated`, and `SessionPolicy.isFresh(session)` is true for `REAUTH_WINDOW_MS` (15
 minutes) after. Adding a passkey needs a fresh session.
 
 To confirm it's them (or to move to a new address) with a code, an app calls
 `requestUserCode({ email, purpose: 'reauth' | 'change-email', newEmail?, userId })`, stores the
 returned `cookie` under its own name, and passes the typed code, the cookie, the same `purpose` and
-`userId` to `verifyCode`. A code only works for the purpose and user it was issued for, and never as
+`userId` to `verifyUserCode`. A code only works for the purpose and user it was issued for, and never as
 a sign-in code. On success, call `markReauthenticated`, or (for `change-email`) update the user's
 address once the account still has `email`.
 

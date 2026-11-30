@@ -9,7 +9,7 @@ import {
 } from '@simplewebauthn/server/helpers';
 import { z } from 'zod';
 
-import type { AuthUser } from '../../sign-in';
+import type { AuthUser } from '../../types';
 
 // WebAuthn passkeys, verified server-side with @simplewebauthn/server (WebCrypto, runs on
 // Workers). Only what a passkey sign-in needs: no attestation (we ask for `none` and never trust
