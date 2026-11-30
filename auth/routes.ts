@@ -1,6 +1,6 @@
 import type { RequestEvent, RequestHandler } from '@sveltejs/kit';
 
-import { SignInManager } from './sign-in-manager';
+import { AuthEndpoints } from './endpoints';
 
 // The auth endpoints, mounted by the app with one file:
 //   src/routes/auth/[...path]/+server.ts:  export { POST } from '@zeyolabs/kit/auth/routes';
@@ -15,16 +15,16 @@ import { SignInManager } from './sign-in-manager';
 //   POST /auth/passkey/delete         form {id, next}     -> 303 next
 //   POST /auth/invite/accept          form {token}        -> joins the account, 303 its home
 
-const handlers: Record<string, (manager: SignInManager) => Promise<Response> | Response> = {
-	code: (m) => m.codeRequest(),
-	'code/verify': (m) => m.codeVerify(),
-	'invite/accept': (m) => m.acceptInvite(),
-	logout: (m) => m.logout(),
-	'passkey/delete': (m) => m.passkeyDelete(),
-	'passkey/login': (m) => m.passkeyLogin(),
-	'passkey/login-options': (m) => m.passkeyLoginOptions(),
-	'passkey/register': (m) => m.passkeyRegister(),
-	'passkey/register-options': (m) => m.passkeyRegisterOptions(),
+const handlers: Record<string, (endpoints: AuthEndpoints) => Promise<Response> | Response> = {
+	code: (e) => e.codeRequest(),
+	'code/verify': (e) => e.codeVerify(),
+	'invite/accept': (e) => e.acceptInvite(),
+	logout: (e) => e.logout(),
+	'passkey/delete': (e) => e.passkeyDelete(),
+	'passkey/login': (e) => e.passkeyLogin(),
+	'passkey/login-options': (e) => e.passkeyLoginOptions(),
+	'passkey/register': (e) => e.passkeyRegister(),
+	'passkey/register-options': (e) => e.passkeyRegisterOptions(),
 };
 
 export const POST: RequestHandler = async (event: RequestEvent) => {
@@ -34,5 +34,5 @@ export const POST: RequestHandler = async (event: RequestEvent) => {
 	}
 	const handler = handlers[event.params.path ?? ''];
 	if (!handler) return new Response('Not found', { status: 404 });
-	return handler(new SignInManager(event));
+	return handler(new AuthEndpoints(event));
 };

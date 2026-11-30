@@ -4,10 +4,11 @@ import { redirect } from '@sveltejs/kit';
 
 import { AccountService } from './accounts/accounts';
 import { Auth } from './config';
+import { AuthDeps } from './deps';
 import { Login } from './login';
 import { AuthHandle } from './sessions/handle';
-import { Passkeys } from './sessions/passkeys/passkeys';
-import { SIGN_IN_TURNSTILE_ACTION, SignInService } from './sign-in';
+import { SessionPolicy } from './sessions/session-policy';
+import { SIGN_IN_TURNSTILE_ACTION, SignInManager } from './sign-in-manager';
 
 type LoadEvent = Pick<RequestEvent, 'locals' | 'url'>;
 
@@ -35,8 +36,8 @@ async function passkeysLoad(event: LoadEvent) {
 	const { session, user } = AuthHandle.locals(event as RequestEvent);
 	if (!session || !user) redirect(303, Auth.config().loginPath);
 	return {
-		fresh: Date.now() - session.createdAt <= Passkeys.FRESH_SESSION_MS,
-		passkeys: await new SignInService(Auth.config().db()).listPasskeys(user.id),
+		fresh: SessionPolicy.isFresh(session),
+		passkeys: await new SignInManager(AuthDeps.fromConfig()).listPasskeys(user.id),
 	};
 }
 

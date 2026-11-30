@@ -1,251 +1,309 @@
-import type { RequestEvent } from '@sveltejs/kit';
-
-import { json, redirect } from '@sveltejs/kit';
-import { z } from 'zod';
-
+import type { ITurnstileClient } from '../cloudflare/turnstile/client';
+import type { IMailClient } from '../email/base';
+import type { EmailBrand } from '../utils/email';
+import type { AuthDb } from './config';
 import type { LoginError } from './login';
-import type { AuthUser } from './sign-in';
+import type { AuthCodePurpose } from './schema';
+import type {
+	AuthenticationResponse,
+	RegistrationResponse,
+	RelyingParty,
+} from './sessions/passkeys/passkeys';
+import type { AuthSession, AuthUser, CodeBinding, CodeFailure, SessionMeta } from './types';
 
 import { logger } from '../server/logger';
-import { ServiceError } from '../utils/errors';
-import { AccountService } from './accounts/accounts';
-import { Auth } from './config';
-import { Login } from './login';
-import { AuthHandle } from './sessions/handle';
-import {
-	AuthenticationResponse,
-	PasskeyError,
-	Passkeys,
-	RegistrationResponse,
-	type RelyingParty,
-} from './sessions/passkeys/passkeys';
-import { SignInService } from './sign-in';
+import { Crypto } from '../utils/crypto';
+import { Schema } from '../utils/schema';
+import { Allowlist } from './allowlist';
+import { Codes } from './codes';
+import { EmailCodeService } from './email-codes';
+import { AuthEmails } from './emails';
+import { PasskeyService } from './sessions/passkey-service';
+import { PasskeyError, Passkeys } from './sessions/passkeys/passkeys';
+import { SessionPolicy } from './sessions/session-policy';
+import { SessionService } from './sessions/session-service';
+import { UserService } from './users';
 
-const CHALLENGE_MAX_AGE = 5 * 60;
+/** The `action` the sign-in form's Turnstile widget is rendered with (`turnstileAction` in the login data). */
+export const SIGN_IN_TURNSTILE_ACTION = 'sign-in';
+
+/** Everything the manager needs, passed in: it reads no global config, so a plain Worker can build one. */
+export type SignInDeps = {
+	brand: EmailBrand;
+	/** A function, so building a manager just to read a session doesn't touch the secret store. */
+	codeSecret: () => string;
+	db: AuthDb;
+	from: string;
+	/** Who may sign in at all: checked when a code is requested and used, and on every request. */
+	isAllowed: (email: string) => boolean | Promise<boolean>;
+	/** A function for the same reason: a mail client is only built when a code is sent. */
+	mail: () => IMailClient;
+	onSignIn?: (user: AuthUser) => Promise<void>;
+	turnstile: () => ITurnstileClient | null;
+};
+
+/** What the "email me a code" form asks for. */
+export type EmailCodeRequest = {
+	/** The Access identity the visitor already has, if the app sits behind Access. */
+	accessEmail: null | string;
+	email: unknown;
+	/** The site's hostname, which the Turnstile token must have been solved on. */
+	hostname: string;
+	ip: null | string;
+	/** The Turnstile token the widget put in the form. */
+	turnstileToken: string;
+};
+
+/** A code for someone already signed in: to confirm it's them, or to move to a new address. */
+export type UserCodeRequest = Extract<CodeBinding, { userId: number }> & {
+	/** The address the account has now: what `change-email` codes are tied to. */
+	email: string;
+};
+
+export type SignedIn = { session: { expiresAt: number; token: string }; user: AuthUser };
+export type SignInResult = (SignedIn & { ok: true }) | { error: LoginError; ok: false };
+
+export type Authenticated = {
+	/** Set when the expiry was pushed out: the cookie must be sent again. */
+	renewedExpiresAt: null | number;
+	session: AuthSession;
+	user: AuthUser;
+};
 
 /**
- * The auth endpoints for one request (`routes.ts` dispatches to it): the email link, the passkey
- * ceremonies, sign-out and accepting an invite. It owns what is specific to the request, the
- * cookies, redirects and JSON answers, and leaves the sign-in rules to `SignInService`.
+ * The sign-in flows: the bot check, the allowlist, issuing and emailing a code (and dropping it if
+ * the email can't be sent), signing in with a code or a passkey, and the sessions and credentials
+ * of a signed-in user. It calls the db services and the mail and Turnstile clients; cookies,
+ * redirects and request parsing belong to the edge that calls it.
  */
 export class SignInManager {
-	private readonly signIn: SignInService;
+	private readonly passkeys: PasskeyService;
+	private readonly sessions: SessionService;
+	private readonly users: UserService;
 
-	constructor(private readonly event: RequestEvent) {
-		const { db, turnstile } = Auth.config();
-		this.signIn = new SignInService(db(), turnstile?.() ?? null);
+	constructor(private readonly deps: SignInDeps) {
+		this.passkeys = new PasskeyService(deps.db);
+		this.sessions = new SessionService(deps.db);
+		this.users = new UserService(deps.db);
 	}
 
-	/** Accepts an invite for the signed-in user (the invite page posts here) and opens the account. */
-	async acceptInvite(): Promise<never> {
-		const form = await this.event.request.formData();
-		const token = String(form.get('token') ?? '');
-		const { user } = AuthHandle.locals(this.event);
-		const invitePage = `${Auth.config().invitePath}?token=${encodeURIComponent(token)}`;
-		if (!user) this.toLogin(null, invitePage);
-		const { accounts, db } = Auth.config();
-		const account = await new AccountService(db(), accounts)
-			.acceptInvite(token, user)
-			.catch((err: unknown) => {
-				if (err instanceof ServiceError) redirect(303, `${invitePage}&error=${err.status}`);
-				throw err;
-			});
-		redirect(303, Auth.config().accountHome(account.slug));
-	}
-
-	async codeRequest(): Promise<never> {
-		const form = await this.event.request.formData();
-		const next = Login.safeNext(form.get('next'));
-		const { cookie, error } = await this.signIn.requestCode({
-			accessEmail: AuthHandle.locals(this.event).accessEmail,
-			email: form.get('email'),
-			hostname: this.event.url.hostname,
-			ip: this.event.getClientAddress(),
-			turnstileToken: String(form.get('turnstileToken') ?? ''),
-		});
-		if (cookie) {
-			this.event.cookies.set(this.codeCookie(), cookie, {
-				...SignInService.cookieAttributes,
-				maxAge: SignInService.CODE_TTL_MS / 1000,
-				path: '/auth',
-				sameSite: 'strict',
-			});
+	/** The signed-in user a session cookie stands for, or `null` when it is unknown, expired, or its
+	 *  user may no longer sign in (that session is ended). */
+	async authenticate(token: string, accessEmail: null | string): Promise<Authenticated | null> {
+		const live = await this.sessions.validate(token);
+		const ok =
+			live &&
+			(await this.deps.isAllowed(live.user.email)) &&
+			(!accessEmail || Allowlist.matches(accessEmail, live.user.email));
+		if (!ok) {
+			if (live) await this.sessions.delete(live.session.id);
+			return null;
 		}
-		this.toLogin(error, next, !error);
-	}
-
-	async codeVerify(): Promise<never> {
-		const form = await this.event.request.formData();
-		const next = Login.safeNext(form.get('next'));
-		const result = await this.signIn.verifyCode(
-			this.event.cookies.get(this.codeCookie()),
-			form.get('code')
-		);
-		if (!result.ok) this.toLogin(result.error, next, result.error === 'code_invalid');
-		this.event.cookies.delete(this.codeCookie(), { path: '/auth' });
-		const refused = await this.refusal(result.email);
-		if (refused) this.toLogin(refused, next);
-		await this.startSession(await this.signIn.findOrCreateUser(result.email));
-		redirect(303, next);
-	}
-
-	async logout(): Promise<never> {
-		const { session } = AuthHandle.locals(this.event);
-		if (session) await this.signIn.deleteSession(session.id);
-		this.event.cookies.delete(Auth.config().cookieName, {
-			domain: Auth.config().cookieDomain,
-			path: '/',
-		});
-		redirect(303, Auth.config().loginPath);
-	}
-
-	async passkeyDelete(): Promise<never> {
-		const form = await this.event.request.formData();
-		const next = Login.safeNext(form.get('next'));
-		const user = this.sessionUser(false);
-		if (user instanceof Response) this.toLogin(null, next);
-		await this.signIn.deletePasskey(user.id, String(form.get('id') ?? ''));
-		redirect(303, next);
-	}
-
-	async passkeyLogin(): Promise<Response> {
-		const body = z
-			.object({ credential: AuthenticationResponse, next: z.string().optional() })
-			.safeParse(await this.event.request.json().catch(() => null));
-		if (!body.success) return json({ message: 'Malformed request' }, { status: 400 });
-		try {
-			const challenge = this.takeChallenge();
-			const passkey = await this.signIn.findPasskey(body.data.credential.rawId);
-			if (!passkey) throw new PasskeyError('Unknown passkey');
-			const signCount = await Passkeys.verifyAuthentication(
-				body.data.credential,
-				challenge,
-				this.relyingParty(),
-				passkey
-			);
-			const user = await this.signIn.findUser(passkey.userId);
-			const refused = await this.refusal(user.email);
-			if (refused) return json({ code: refused, message: 'Not allowed' }, { status: 403 });
-			await this.signIn.recordPasskeyUse(passkey.id, signCount);
-			await this.startSession(user);
-			return json({ redirect: Login.safeNext(body.data.next) });
-		} catch (err) {
-			if (!(err instanceof PasskeyError)) throw err;
-			logger.warn(`passkey sign-in refused: ${err.message}`);
-			return json({ message: 'That passkey could not be verified' }, { status: 400 });
+		if (!SessionPolicy.needsRenewal(live.session.expiresAt, Date.now())) {
+			return { renewedExpiresAt: null, session: live.session, user: live.user };
 		}
-	}
-
-	passkeyLoginOptions(): Response {
-		return json(Passkeys.authenticationOptions(this.relyingParty(), this.setChallenge()));
-	}
-
-	async passkeyRegister(): Promise<Response> {
-		const user = this.sessionUser(true);
-		if (user instanceof Response) return user;
-		const body = z
-			.object({ credential: RegistrationResponse, name: z.string().trim().max(60).optional() })
-			.safeParse(await this.event.request.json().catch(() => null));
-		if (!body.success) return json({ message: 'Malformed request' }, { status: 400 });
-		try {
-			const credential = await Passkeys.verifyRegistration(
-				body.data.credential,
-				this.takeChallenge(),
-				this.relyingParty()
-			);
-			await this.signIn.savePasskey(user.id, body.data.name || 'Passkey', credential);
-			return json({ ok: true });
-		} catch (err) {
-			if (!(err instanceof PasskeyError)) throw err;
-			logger.warn(`passkey registration refused: ${err.message}`);
-			return json({ message: 'That passkey could not be added' }, { status: 400 });
-		}
-	}
-
-	async passkeyRegisterOptions(): Promise<Response> {
-		const user = this.sessionUser(true);
-		if (user instanceof Response) return user;
-		const existing = await this.signIn.listPasskeys(user.id);
-		return json(
-			Passkeys.registrationOptions(
-				this.relyingParty(),
-				user,
-				this.setChallenge(),
-				existing.map((p) => p.id)
-			)
-		);
-	}
-
-	private challengeCookie(): string {
-		return `${Auth.config().cookieName}_challenge`;
-	}
-
-	private codeCookie(): string {
-		return `${Auth.config().cookieName}_code`;
-	}
-
-	/** Checks a would-be session user against the allowlist and the Access identity. */
-	private refusal(email: string): Promise<LoginError | null> {
-		return SignInService.refusal(email, AuthHandle.locals(this.event).accessEmail);
-	}
-
-	private relyingParty(): RelyingParty {
-		const { appName, passkeyRpId } = Auth.config();
+		const expiresAt = await this.sessions.renew(live.session.id);
 		return {
-			id: passkeyRpId ?? this.event.url.hostname,
-			name: appName,
-			origin: this.event.url.origin,
+			renewedExpiresAt: expiresAt,
+			session: { ...live.session, expiresAt },
+			user: live.user,
 		};
 	}
 
-	/** Adding or removing a passkey needs a session, and adding one needs a recent sign-in. */
-	private sessionUser(fresh: boolean): AuthUser | Response {
-		const { session, user } = AuthHandle.locals(this.event);
-		if (!session || !user) return json({ message: 'Sign in first' }, { status: 401 });
-		if (fresh && Date.now() - session.createdAt > Passkeys.FRESH_SESSION_MS) {
-			return json(
-				{ message: 'For security, sign in again before adding a passkey', reauth: true },
-				{ status: 403 }
-			);
+	deletePasskey(userId: number, id: string) {
+		return this.passkeys.delete(userId, id);
+	}
+
+	endOtherSessions(userId: number, keepId: string) {
+		return this.sessions.deleteOthers(userId, keepId);
+	}
+
+	endSession(sessionId: string) {
+		return this.sessions.delete(sessionId);
+	}
+
+	endUserSession(userId: number, id: string) {
+		return this.sessions.deleteForUser(userId, id);
+	}
+
+	listPasskeys(userId: number) {
+		return this.passkeys.list(userId);
+	}
+
+	listSessions(userId: number) {
+		return this.sessions.list(userId);
+	}
+
+	markReauthenticated(sessionId: string) {
+		return this.sessions.markReauthenticated(sessionId);
+	}
+
+	async passkeyRegistrationOptions(user: AuthUser, relyingParty: RelyingParty, challenge: string) {
+		const existing = await this.passkeys.list(user.id);
+		return Passkeys.registrationOptions(
+			relyingParty,
+			user,
+			challenge,
+			existing.map((p) => p.id)
+		);
+	}
+
+	async registerPasskey(input: {
+		challenge: string;
+		credential: RegistrationResponse;
+		name: string;
+		relyingParty: RelyingParty;
+		userId: number;
+	}): Promise<void> {
+		const credential = await Passkeys.verifyRegistration(
+			input.credential,
+			input.challenge,
+			input.relyingParty
+		);
+		await this.passkeys.save(input.userId, input.name, credential);
+	}
+
+	/**
+	 * The "email me a code" form: the bot check (when the app has Turnstile on), the allowlist and
+	 * Access identity, then a single-use code by email, typed on the page that asked.
+	 * An email that may not sign in gets a cookie for a code that doesn't exist, so the answer
+	 * doesn't reveal the allowlist; `cookie` is `null` when nothing new was issued.
+	 */
+	async requestCode(
+		input: EmailCodeRequest
+	): Promise<{ cookie: null | string; error: LoginError | null; sent: boolean }> {
+		const turnstile = this.deps.turnstile();
+		if (turnstile) {
+			const human = await turnstile.verify({
+				action: SIGN_IN_TURNSTILE_ACTION,
+				hostname: input.hostname,
+				ip: input.ip,
+				token: input.turnstileToken,
+			});
+			if (!human) return { cookie: null, error: 'bot', sent: false };
 		}
-		return user;
+		const parsed = Schema.Email.safeParse(input.email);
+		if (!parsed.success) return { cookie: null, error: 'send', sent: false };
+		const email = parsed.data;
+
+		const refused = await this.refusal(email, input.accessEmail);
+		if (refused === 'not_allowed') {
+			const decoy = `${Crypto.getRandomSecret(12)}.${Crypto.getRandomSecret(32)}`;
+			return { cookie: decoy, error: null, sent: true };
+		}
+		if (refused) return { cookie: null, error: refused, sent: false };
+
+		const issued = await this.codes().issue(email);
+		if (!issued) return { cookie: null, error: null, sent: true };
+		if (!(await this.deliver(issued, email, 'sign-in'))) {
+			return { cookie: null, error: 'send', sent: false };
+		}
+		return { cookie: issued.cookie, error: null, sent: true };
 	}
 
-	private setChallenge(): string {
-		const challenge = Passkeys.newChallenge();
-		this.event.cookies.set(this.challengeCookie(), challenge, {
-			...SignInService.cookieAttributes,
-			maxAge: CHALLENGE_MAX_AGE,
-			path: '/auth/passkey',
-			sameSite: 'strict',
-		});
-		return challenge;
+	/**
+	 * A code for someone who is already signed in, bound to them and to what it is for. The caller
+	 * sets `cookie` under its own name (so it can't be mistaken for a sign-in code) and passes the
+	 * same `purpose` and `userId` to `verifyUserCode`. A `change-email` code goes to `newEmail`.
+	 */
+	async requestUserCode(
+		input: UserCodeRequest
+	): Promise<{ cookie: null | string; error: 'limited' | 'send' | null }> {
+		const { email, ...binding } = input;
+		const issued = await this.codes().issue(email, binding);
+		if (!issued) return { cookie: null, error: 'limited' };
+		const to = 'newEmail' in input && input.newEmail ? input.newEmail : email;
+		if (!(await this.deliver(issued, to, input.purpose))) return { cookie: null, error: 'send' };
+		return { cookie: issued.cookie, error: null };
 	}
 
-	private async startSession(user: AuthUser): Promise<void> {
-		const { expiresAt, token } = await this.signIn.createSession(user.id);
-		this.event.cookies.set(Auth.config().cookieName, token, {
-			...SignInService.cookieAttributes,
-			domain: Auth.config().cookieDomain,
-			expires: new Date(expiresAt),
-		});
-		await Auth.config().onSignIn?.(user);
+	/** Verifies a code from `requestCode` and, if the address may sign in, starts a session. */
+	async signInWithCode(
+		cookie: string | undefined,
+		code: unknown,
+		options: { accessEmail: null | string; meta?: SessionMeta }
+	): Promise<SignInResult> {
+		const verified = await this.codes().verify(cookie, code);
+		if (!verified.ok) return verified;
+		const refused = await this.refusal(verified.email, options.accessEmail);
+		if (refused) return { error: refused, ok: false };
+		return this.start(await this.users.findOrCreate(verified.email), options.meta);
 	}
 
-	/** The pending challenge, used up: each one answers exactly one ceremony. */
-	private takeChallenge(): string {
-		const challenge = this.event.cookies.get(this.challengeCookie());
-		this.event.cookies.delete(this.challengeCookie(), { path: '/auth/passkey' });
-		if (!challenge) throw new PasskeyError('No pending challenge');
-		return challenge;
+	/** Verifies a passkey assertion and starts a session. Throws a `PasskeyError` if it doesn't verify. */
+	async signInWithPasskey(input: {
+		accessEmail: null | string;
+		challenge: string;
+		credential: AuthenticationResponse;
+		meta?: SessionMeta;
+		relyingParty: RelyingParty;
+	}): Promise<SignInResult> {
+		const passkey = await this.passkeys.find(input.credential.rawId);
+		if (!passkey) throw new PasskeyError('Unknown passkey');
+		const signCount = await Passkeys.verifyAuthentication(
+			input.credential,
+			input.challenge,
+			input.relyingParty,
+			passkey
+		);
+		const user = await this.users.find(passkey.userId);
+		const refused = await this.refusal(user.email, input.accessEmail);
+		if (refused) return { error: refused, ok: false };
+		await this.passkeys.recordUse(passkey.id, signCount);
+		return this.start(user, input.meta);
 	}
 
-	private toLogin(error: LoginError | null, next: string, codeSent = false): never {
-		const params = new URLSearchParams();
-		if (error) params.set('error', error);
-		if (codeSent) params.set('code', '1');
-		if (next !== '/') params.set('next', next);
-		const query = params.toString();
-		redirect(303, `${Auth.config().loginPath}${query ? `?${query}` : ''}`);
+	verifyUserCode(
+		cookie: string | undefined,
+		code: unknown,
+		binding: Extract<CodeBinding, { userId: number }>
+	): Promise<
+		{ email: string; newEmail: null | string; ok: true } | { error: CodeFailure; ok: false }
+	> {
+		return this.codes().verify(cookie, code, binding);
+	}
+
+	private codes(): EmailCodeService {
+		return new EmailCodeService(this.deps.db, this.deps.codeSecret());
+	}
+
+	/** Emails an issued code; if that fails the code is dropped, so no live code goes unsent. */
+	private async deliver(
+		issued: { code: string; id: string },
+		to: string,
+		purpose: AuthCodePurpose
+	): Promise<boolean> {
+		const { brand, from } = this.deps;
+		try {
+			await this.deps.mail().deliver({
+				from,
+				fromName: brand.name,
+				to,
+				...AuthEmails.code(brand, {
+					code: issued.code,
+					email: to,
+					expiresInMinutes: Codes.TTL_MS / 60_000,
+					purpose,
+				}),
+			});
+			return true;
+		} catch (err) {
+			await this.codes().discard(issued.id);
+			logger.error(err, { op: `auth.code.${purpose}.send` });
+			return false;
+		}
+	}
+
+	/** Checks an email against the allowlist and the Access identity. */
+	private async refusal(email: string, accessEmail: null | string): Promise<LoginError | null> {
+		if (!(await this.deps.isAllowed(email))) return 'not_allowed';
+		if (accessEmail && !Allowlist.matches(accessEmail, email)) return 'mismatch';
+		return null;
+	}
+
+	private async start(user: AuthUser, meta?: SessionMeta): Promise<SignInResult> {
+		const { expiresAt, token } = await this.sessions.create(user.id, Date.now(), meta);
+		await this.deps.onSignIn?.(user);
+		return { ok: true, session: { expiresAt, token }, user };
 	}
 }

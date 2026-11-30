@@ -5,13 +5,14 @@ import { redirect } from '@sveltejs/kit';
 
 import type { AccessConfig } from '../../cloudflare/access';
 import type { AccountLocals } from '../accounts/handle';
-import type { AuthSession, AuthUser } from '../sign-in';
+import type { AuthSession, AuthUser } from '../types';
 
 import { ACCESS_JWT_HEADER, verifyAccessJwt } from '../../cloudflare/access';
 import { Error401 } from '../../utils/errors';
-import { Allowlist } from '../allowlist';
 import { Auth } from '../config';
-import { SignInService } from '../sign-in';
+import { AuthDeps } from '../deps';
+import { SignInManager } from '../sign-in-manager';
+import { SessionPolicy } from './session-policy';
 
 /** What the handle puts on `event.locals`. Apps extend it: `interface Locals extends AuthLocals`. */
 export type AuthLocals = AccountLocals & {
@@ -73,29 +74,23 @@ function createAuthHandle(options: AuthHandleOptions = {}): Handle {
 			}
 		}
 
-		const db = config.db();
 		const token = event.cookies.get(config.cookieName);
 		if (token) {
-			const signIn = new SignInService(db);
-			const live = await signIn.validateSession(token);
-			const ok =
-				live &&
-				(await config.isAllowed(live.user.email)) &&
-				(!locals.accessEmail || Allowlist.matches(locals.accessEmail, live.user.email));
-			if (ok) {
+			const live = await new SignInManager(AuthDeps.fromConfig(config)).authenticate(
+				token,
+				locals.accessEmail
+			);
+			if (live) {
 				locals.session = live.session;
 				locals.user = live.user;
-				if (SignInService.needsRenewal(live.session.expiresAt, Date.now())) {
-					const expiresAt = await signIn.renewSession(live.session.id);
-					locals.session = { ...live.session, expiresAt };
+				if (live.renewedExpiresAt !== null) {
 					event.cookies.set(config.cookieName, token, {
-						...SignInService.cookieAttributes,
+						...SessionPolicy.cookieAttributes,
 						domain: config.cookieDomain,
-						expires: new Date(expiresAt),
+						expires: new Date(live.renewedExpiresAt),
 					});
 				}
 			} else {
-				if (live) await signIn.deleteSession(live.session.id);
 				event.cookies.delete(config.cookieName, { domain: config.cookieDomain, path: '/' });
 			}
 		}

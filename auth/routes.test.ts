@@ -10,11 +10,13 @@ import { FakeMailClient } from '../email/testing';
 import { TestAuthenticator } from './__fixtures__/authenticator';
 import { createTestDb } from './__fixtures__/db';
 import { AccountService } from './accounts/accounts';
+import { Codes } from './codes';
 import { Auth } from './config';
 import { Login } from './login';
 import { POST } from './routes';
 import { AuthHandle } from './sessions/handle';
-import { SignInService } from './sign-in';
+import { SessionService } from './sessions/session-service';
+import { UserService } from './users';
 
 const ORIGIN = 'https://app.example.com';
 const CATALOGUE = { memberPermissions: [], permissions: [] };
@@ -28,14 +30,16 @@ const BRAND = {
 
 let db: AuthDb;
 let accounts: AccountService;
-let signIn: SignInService;
+let users: UserService;
+let sessions: SessionService;
 let mail: FakeMailClient;
 let jar: Map<string, string>;
 
 beforeEach(async () => {
 	db = await createTestDb();
 	accounts = new AccountService(db, CATALOGUE);
-	signIn = new SignInService(db);
+	users = new UserService(db);
+	sessions = new SessionService(db);
 	mail = new FakeMailClient();
 	jar = new Map();
 	Auth.configure({
@@ -124,10 +128,31 @@ describe('email code flow', () => {
 		expect(jar.has('session')).toBe(false);
 	});
 
+	it('records the address and browser a code signs in from', async () => {
+		await call(event('/auth/code', { form: { email: 'ada@example.com' } }));
+		const verify = event('/auth/code/verify', { form: { code: sentCode() } });
+		verify.request.headers.set('user-agent', 'Firefox/200');
+		await call(verify);
+		const [session] = await sessions.list((await users.findOrCreate('ada@example.com')).id);
+		expect(session).toMatchObject({ ipAddress: '203.0.113.7', userAgent: 'Firefox/200' });
+	});
+
+	it('still signs in when the client address is unknown', async () => {
+		await call(event('/auth/code', { form: { email: 'ada@example.com' } }));
+		const verify = event('/auth/code/verify', { form: { code: sentCode() } });
+		verify.getClientAddress = () => {
+			throw new Error('no address');
+		};
+		await call(verify);
+		expect(jar.has('session')).toBe(true);
+		const [session] = await sessions.list((await users.findOrCreate('ada@example.com')).id);
+		expect(session.ipAddress).toBeNull();
+	});
+
 	it('keeps the code page on a wrong code and leaves it after too many', async () => {
 		await call(event('/auth/code', { form: { email: 'ada@example.com' } }));
 		const code = sentCode();
-		for (let i = 0; i < SignInService.CODE_ATTEMPTS; i++) {
+		for (let i = 0; i < Codes.ATTEMPTS; i++) {
 			expect(await call(event('/auth/code/verify', { form: { code: 'AAAAAA' } }))).toBe(
 				'/login?error=code_invalid&code=1'
 			);
@@ -254,8 +279,8 @@ describe('the handle', () => {
 	});
 
 	it('signs out a user who is no longer allowed', async () => {
-		const user = await signIn.findOrCreateUser('ada@example.com');
-		jar.set('session', (await signIn.createSession(user.id)).token);
+		const user = await users.findOrCreate('ada@example.com');
+		jar.set('session', (await sessions.create(user.id)).token);
 		const resolve = vi.fn(async () => new Response('ok'));
 		await AuthHandle.create()({ event: event('/'), resolve });
 		expect(resolve).toHaveBeenCalledOnce();
@@ -279,8 +304,8 @@ describe('the handle', () => {
 
 describe('passkey flow', () => {
 	async function signedIn(ageMs = 0) {
-		const user = await signIn.findOrCreateUser('ada@example.com');
-		jar.set('session', (await signIn.createSession(user.id, Date.now() - ageMs)).token);
+		const user = await users.findOrCreate('ada@example.com');
+		jar.set('session', (await sessions.create(user.id, Date.now() - ageMs)).token);
 	}
 
 	async function json(e: RequestEvent) {
@@ -324,7 +349,7 @@ describe('passkey flow', () => {
 
 describe('invite flow', () => {
 	it('sends a signed-out invitee to log in, then joins them to the account', async () => {
-		const owner = await signIn.findOrCreateUser('ada@example.com');
+		const owner = await users.findOrCreate('ada@example.com');
 		const account = await accounts.create({ name: 'Acme', slug: 'acme' }, owner.id);
 		const ownerMembership = await accounts.resolveMembership(account.id, owner.id);
 		const token = await accounts.createInvite(ownerMembership!, {
@@ -335,8 +360,8 @@ describe('invite flow', () => {
 		const signedOut = await call(event('/auth/invite/accept', { form: { token } }));
 		expect(signedOut).toBe(`/login?next=${encodeURIComponent(`/invite?token=${token}`)}`);
 
-		const carol = await signIn.findOrCreateUser('carol@example.com');
-		jar.set('session', (await signIn.createSession(carol.id)).token);
+		const carol = await users.findOrCreate('carol@example.com');
+		jar.set('session', (await sessions.create(carol.id)).token);
 		expect(await call(event('/auth/invite/accept', { form: { token } }))).toBe('/acme');
 		expect((await accounts.resolveMembership(account.id, carol.id))?.policy.key).toBe('member');
 

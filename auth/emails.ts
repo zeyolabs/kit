@@ -1,27 +1,52 @@
 import type { EmailBrand } from '../utils/email';
+import type { AuthCodePurpose } from './schema';
 
 import { renderEmail, renderEmailText } from '../utils/email';
 
-type CodeMessage = { code: string; email: string; expiresInMinutes: number };
+type CodeMessage = {
+	code: string;
+	email: string;
+	expiresInMinutes: number;
+	purpose?: AuthCodePurpose;
+};
 
-/** The sign-in email: a code to type on the page that asked. */
+const CODE_COPY = {
+	'change-email': {
+		action: (to: string) => `Enter this code to make ${to} your sign-in email.`,
+		eyebrow: 'New email address',
+		heading: (brand: string) => `Confirm your new ${brand} email`,
+	},
+	reauth: {
+		action: (to: string) => `Enter this code to confirm it's you, ${to}.`,
+		eyebrow: "Confirm it's you",
+		heading: (brand: string) => `Your ${brand} confirmation code`,
+	},
+	'sign-in': {
+		action: (to: string) => `Enter this code to sign in as ${to}.`,
+		eyebrow: 'Sign in',
+		heading: (brand: string) => `Your ${brand} sign-in code`,
+	},
+} as const;
+
 function codeEmail(brand: EmailBrand, message: CodeMessage) {
+	const copy = CODE_COPY[message.purpose ?? 'sign-in'];
+	const heading = copy.heading(brand.name);
 	const params = {
 		brand,
 		code: message.code,
-		eyebrow: 'Sign in',
-		footnote: `If you didn't ask to sign in, ignore this email: nobody can sign in without this code.`,
-		heading: `Your ${brand.name} sign-in code`,
+		eyebrow: copy.eyebrow,
+		footnote: `If you didn't ask for this, ignore this email: nobody can use it without the code.`,
+		heading,
 		intro: [
-			`Enter this code to sign in as ${message.email}.`,
+			copy.action(message.email),
 			`It works once and expires in ${message.expiresInMinutes} minutes.`,
 		],
-		preheader: `Your sign-in code for ${brand.name}`,
+		preheader: heading,
 		sections: [],
 	};
 	return {
 		html: renderEmail(params),
-		subject: `Your ${brand.name} sign-in code`,
+		subject: heading,
 		text: renderEmailText(params),
 	};
 }

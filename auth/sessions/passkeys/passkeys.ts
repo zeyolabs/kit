@@ -9,7 +9,7 @@ import {
 } from '@simplewebauthn/server/helpers';
 import { z } from 'zod';
 
-import type { AuthUser } from '../../sign-in';
+import type { AuthUser } from '../../types';
 
 // WebAuthn passkeys, verified server-side with @simplewebauthn/server (WebCrypto, runs on
 // Workers). Only what a passkey sign-in needs: no attestation (we ask for `none` and never trust
@@ -18,10 +18,6 @@ import type { AuthUser } from '../../sign-in';
 // `PublicKeyCredential.parse*OptionsFromJSON` and `credential.toJSON()` (see `client.ts`).
 
 const ALGORITHMS = [COSEALG.ES256, COSEALG.RS256];
-
-/** Adding a passkey needs a session signed in this recently, so a stolen session cookie can't
- *  quietly plant a lasting credential. */
-const FRESH_SESSION_MS = 15 * 60 * 1000;
 
 /** The relying party: where the ceremony runs. `id` is the hostname (`origin` without scheme). */
 export type RelyingParty = { id: string; name: string; origin: string };
@@ -233,7 +229,6 @@ async function verifyAuthentication(
 
 export const Passkeys = {
 	authenticationOptions,
-	FRESH_SESSION_MS,
 	newChallenge,
 	registrationOptions,
 	verifyAuthentication,
