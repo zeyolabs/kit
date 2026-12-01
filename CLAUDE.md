@@ -19,8 +19,8 @@ Workers. Used by `@zeyolabs/ui`, `@zeyolabs/shopping` and apps.
   permission gate. Nothing here is a base class.
 - Dependency versions are exact; `@sveltejs/kit`, `drizzle-orm`, `zod` and `@sentry/sveltekit` are
   peers so the app's single copy is used.
-- Merging to `main` publishes a new `YYYY.M.N` version automatically (see README). Never tag or
-  publish by hand.
+- A release is a `vYYYY.M.N` tag on `main` (see README): merging publishes nothing. Never publish by
+  hand, and only tag when the user asks.
 - D1 tests: `cloudflare/d1/testing.ts` (`createD1TestDb`, `mockD1`) runs a real D1 on Miniflare. An app
   wraps it once in `tests/db.ts` (its schema, migrations, fixtures) and tests call that `mockDb()`.
   The `undici` and `sharp` overrides in `pnpm-workspace.yaml` only apply inside this repo, so an app
