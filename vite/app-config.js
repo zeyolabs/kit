@@ -23,8 +23,24 @@ const BASE_CSP = {
 };
 
 /**
+ * Picks the wrangler environment (`env.<name>` in wrangler.jsonc) unless `CLOUDFLARE_ENV` is set:
+ * `dev` for the dev server, `prod` for builds and Vitest. Staging builds set `CLOUDFLARE_ENV=staging`.
+ * @returns {import('vite').Plugin}
+ */
+function cloudflareEnv() {
+	return {
+		config(_, { command }) {
+			process.env.CLOUDFLARE_ENV ??= command === 'serve' && !process.env.VITEST ? 'dev' : 'prod';
+		},
+		enforce: 'pre',
+		name: 'zeyolabs:cloudflare-env',
+	};
+}
+
+/**
  * The Vite config of a SvelteKit app on Cloudflare Workers with `@zeyolabs/*`: Sentry (source maps
- * uploaded from CI only), Tailwind, adapter-cloudflare with the repo-wide local D1, async Svelte,
+ * uploaded from CI only), Tailwind, adapter-cloudflare with the repo-wide local D1 and the wrangler
+ * env picked per command (see `cloudflareEnv`), async Svelte,
  * remote functions and a nonce-based CSP. Apps pass only what differs.
  */
 export const AppVite = {
@@ -48,6 +64,7 @@ export const AppVite = {
 			// The pre-bundler can't parse the TypeScript in their .svelte.ts files.
 			optimizeDeps: { exclude: packages.map((name) => `@zeyolabs/${name}`) },
 			plugins: [
+				cloudflareEnv(),
 				SentryVite.bundleOpenTelemetry(),
 				sentrySvelteKit({
 					// SENTRY_AUTH_TOKEN is set in CI only; without it the source-map upload is skipped.

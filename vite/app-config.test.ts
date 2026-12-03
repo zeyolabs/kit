@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AppVite } from './app-config.js';
 
@@ -59,5 +59,35 @@ describe('AppVite.config', () => {
 		expect(
 			AppVite.config({ port: 5190, sentryOrg: 'org', sentryProject: 'app', test: false }).test
 		).toBeUndefined();
+	});
+
+	describe('wrangler env', () => {
+		const runConfigHook = (command: 'build' | 'serve') => {
+			const plugins = AppVite.config({ port: 5190, sentryOrg: 'org', sentryProject: 'app' })
+				.plugins as { config?: (c: object, e: { command: string }) => void; name?: string }[];
+			const plugin = plugins.find((p) => p?.name === 'zeyolabs:cloudflare-env');
+			plugin?.config?.({}, { command });
+			return process.env.CLOUDFLARE_ENV;
+		};
+
+		afterEach(() => vi.unstubAllEnvs());
+
+		it('uses dev for the dev server and prod for builds', () => {
+			vi.stubEnv('VITEST', '');
+			vi.stubEnv('CLOUDFLARE_ENV', undefined);
+			expect(runConfigHook('serve')).toBe('dev');
+			vi.stubEnv('CLOUDFLARE_ENV', undefined);
+			expect(runConfigHook('build')).toBe('prod');
+		});
+
+		it('uses prod under Vitest', () => {
+			vi.stubEnv('CLOUDFLARE_ENV', undefined);
+			expect(runConfigHook('serve')).toBe('prod');
+		});
+
+		it('keeps an explicit CLOUDFLARE_ENV', () => {
+			vi.stubEnv('CLOUDFLARE_ENV', 'staging');
+			expect(runConfigHook('build')).toBe('staging');
+		});
 	});
 });
