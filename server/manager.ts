@@ -1,7 +1,7 @@
-import type { Membership } from '../auth/accounts/accounts';
+import type { Membership } from './permissions';
 
-import { Permissions } from '../auth/accounts/permissions';
 import { Error403 } from '../utils/errors';
+import { Permissions } from './permissions';
 
 // The manager gate. A manager is permission check, then a service call, then events. Each edge (a
 // SvelteKit hook, an MCP session, a Worker) resolves the principal its own way and passes the

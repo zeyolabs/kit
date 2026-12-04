@@ -53,3 +53,8 @@ App-specific code never goes in `@zeyolabs/*`: the brand lives in `packages/bran
 wording in `packages/core` and the apps. To change a package, edit it in its repo and merge: a merge
 to `main` publishes to npm (a docs-only change does not; run the Publish workflow). Then bump the
 version in the app's catalog.
+
+## Auth
+
+Each app owns its sign-in code and tables and follows the rules in [auth.md](auth.md), running the
+conformance tests from `@zeyolabs/kit/auth/conformance/*` against its own code.
