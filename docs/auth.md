@@ -35,6 +35,21 @@ own code. Kit does not ship a configurable auth system for apps to switch on.
 14. **A code that could not be emailed is deleted**, so no live code goes unsent.
 15. **Bot protection** (Turnstile) on the form that requests a code.
 
+## Tables
+
+Use these names in every app, so any app's auth reads the same. Auth tables carry the `auth_` prefix. Columns an app does not need can be
+left out; ids may be integers or text.
+
+| Table           | Holds                 | Columns that matter                                                                                                                                        |
+| --------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users`         | who can sign in       | `id`, `email` (lower-cased, unique), `name`                                                                                                                |
+| `auth_sessions` | signed-in browsers    | `id`, `user_id`, `secret_hash`, `expires_at`, `created_at`, `reauthenticated_at`, `ip_address`, `user_agent`                                               |
+| `auth_codes`    | pending emailed codes | `id`, `email`, `code_hash`, `secret_hash`, `attempts`, `expires_at`, `created_at`, `purpose` (`sign-in`, `reauth`, `change-email`), `user_id`, `new_email` |
+| `auth_passkeys` | WebAuthn credentials  | `id` (credential id), `user_id`, `name`, `public_key`, `algorithm`, `sign_count`, `transports`, `created_at`, `last_used_at`                               |
+
+An app with its own profile table keeps it under its own name and either uses it as `users` or links
+to it by a column on that table.
+
 ## Helpers
 
 - `@zeyolabs/kit/utils/crypto`: `Crypto` (random secrets, sha256, HMAC-SHA256, constant-time compare).
@@ -48,14 +63,14 @@ An app runs the shared suite against its own code, so a principle that is only w
 drift. Today it covers the emailed codes (principles 1 to 4); sessions and passkeys follow.
 
 ```ts
-import { emailCodeConformance } from '@zeyolabs/kit/auth/conformance/email-codes';
+import { authCodeConformance } from '@zeyolabs/kit/auth/conformance/codes';
 
-emailCodeConformance('skma', {
+authCodeConformance('skma', {
 	attempts: 5,
 	issue: (email, binding) => issueCode(email, binding),
 	maxLive: 3,
 	reset: async () => ({ other, user }),
-	stored: async () => JSON.stringify(await db.select().from(emailChallenge)),
+	stored: async () => JSON.stringify(await db.select().from(authCodes)),
 	ttlMs: 10 * 60 * 1000,
 	verify: (cookie, input, binding) => verifyCode(cookie, input, binding),
 });

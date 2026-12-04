@@ -14,7 +14,7 @@ export type CodeVerdict =
 	| { email: string; newEmail: null | string; ok: true }
 	| { error: 'code_expired' | 'code_invalid' | 'code_locked'; ok: false };
 
-export type EmailCodeAdapter = {
+export type AuthCodeAdapter = {
 	/** Wrong guesses one code survives. */
 	attempts: number;
 	/** `null` when the address already has `maxLive` live codes for that purpose. */
@@ -30,8 +30,8 @@ export type EmailCodeAdapter = {
 
 const invalid = { error: 'code_invalid', ok: false };
 
-export function emailCodeConformance(name: string, adapter: EmailCodeAdapter): void {
-	describe(`${name}: emailed codes`, () => {
+export function authCodeConformance(name: string, adapter: AuthCodeAdapter): void {
+	describe(`${name}: auth codes`, () => {
 		let user: CodeUser;
 		let other: CodeUser;
 

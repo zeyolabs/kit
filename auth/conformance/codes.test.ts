@@ -1,7 +1,7 @@
 import { Crypto } from '../../utils/crypto';
 import { Codes } from '../codes';
 import { Tokens } from '../tokens';
-import { type CodeBinding, type CodeVerdict, emailCodeConformance } from './email-codes';
+import { authCodeConformance, type CodeBinding, type CodeVerdict } from './codes';
 
 type Row = {
 	attempts: number;
@@ -80,7 +80,7 @@ async function verify(
 	};
 }
 
-emailCodeConformance('reference', {
+authCodeConformance('reference', {
 	attempts: Codes.ATTEMPTS,
 	issue,
 	maxLive: Codes.MAX_LIVE,
