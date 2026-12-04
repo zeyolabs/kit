@@ -37,6 +37,9 @@ Publishing uses npm trusted publishing: the package's npmjs.com settings trust t
 
 ## Auth (`@zeyolabs/kit/auth/*`)
 
+Apps follow the rules in [docs/auth.md](docs/auth.md) and run `auth/conformance/*` against their own
+auth code. The module below is being retired as each app moves to its own.
+
 Everything in `auth/` is one of the four layers (see `CLAUDE.md`):
 
 - **Services** (take the db, build with `new X(db)`, never send mail or read global config):
