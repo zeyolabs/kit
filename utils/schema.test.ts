@@ -13,13 +13,13 @@ describe('Schema.Email', () => {
 	});
 });
 
-describe('Schema.PhoneNumber', () => {
+describe('Schema.Mobile', () => {
 	it('stores a valid number as E.164', () => {
-		expect(Schema.PhoneNumber.parse('+44 7412 345678')).toBe('+447412345678');
+		expect(Schema.Mobile.parse('+44 7412 345678')).toBe('+447412345678');
 	});
 
 	it.each(['', '07412 345678', '+999 1234'])('rejects %s', (value) => {
-		expect(Schema.PhoneNumber.safeParse(value).success).toBe(false);
+		expect(Schema.Mobile.safeParse(value).success).toBe(false);
 	});
 });
 

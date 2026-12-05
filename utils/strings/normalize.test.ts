@@ -33,14 +33,14 @@ describe('Normalize.xHandle', () => {
 	});
 });
 
-describe('Normalize.phone', () => {
+describe('Normalize.mobile', () => {
 	it.each([
 		['+44 7412 345678', undefined, '+447412345678'],
 		['+33 6 12 34 56 78', undefined, '+33612345678'],
 		['07412 345678', 'GB', '+447412345678'],
 		['6 12 34 56 78', 'FR', '+33612345678'],
 	])('reads %s as %s', (raw, country, expected) => {
-		expect(Normalize.phone(raw, country)).toBe(expected);
+		expect(Normalize.mobile(raw, country)).toBe(expected);
 	});
 
 	it.each([
@@ -49,17 +49,17 @@ describe('Normalize.phone', () => {
 		['07412 345678', undefined],
 		['+44 7412 34567845', undefined],
 	])('rejects %s', (raw, country) => {
-		expect(Normalize.phone(raw, country)).toBe('');
+		expect(Normalize.mobile(raw, country)).toBe('');
 	});
 });
 
-describe('Normalize.phoneInternational', () => {
+describe('Normalize.mobileInternational', () => {
 	it('shows an E.164 number in international form', () => {
-		expect(Normalize.phoneInternational('+447412345678')).toBe('+44 7412 345678');
+		expect(Normalize.mobileInternational('+447412345678')).toBe('+44 7412 345678');
 	});
 
 	it('returns empty string when it does not parse', () => {
-		expect(Normalize.phoneInternational('nonsense')).toBe('');
+		expect(Normalize.mobileInternational('nonsense')).toBe('');
 	});
 });
 

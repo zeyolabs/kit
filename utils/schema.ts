@@ -40,18 +40,18 @@ export const Schema = {
 		.string()
 		.regex(/^[+0-9 ]+$/, 'invalid phone number. Only +, digits, and spaces are allowed.'),
 
-	/** A valid international phone number (`+` and country code), normalised to E.164. */
-	PhoneNumber: z.string().transform((raw, ctx) => {
-		const phone = Normalize.phone(raw);
-		if (phone === '') {
+	/** A valid international mobile number (`+` and country code), normalised to E.164. */
+	Mobile: z.string().transform((raw, ctx) => {
+		const mobile = Normalize.mobile(raw);
+		if (mobile === '') {
 			ctx.issues.push({
 				code: 'custom',
 				input: raw,
-				message: 'enter a valid phone number, starting with the country code (e.g. +44)',
+				message: 'enter a valid mobile number, starting with the country code (e.g. +44)',
 			});
 			return z.NEVER;
 		}
-		return phone;
+		return mobile;
 	}),
 
 	/** 6-digit hex color string (without leading `#`) */
