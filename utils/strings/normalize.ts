@@ -72,10 +72,10 @@ export const Normalize = {
 	},
 
 	/**
-	 * A mobile number as E.164 (`+447412345678`), or `''` when it is not a valid number. A number
-	 * without a leading `+` needs `country` (ISO 3166-1 alpha-2) to be read.
+	 * A mobile number as E.164 (`+447412345678`), or `''` when it is not a valid number. `country`
+	 * (ISO 3166-1 alpha-2) reads a number typed without its `+` country code; a `+` number keeps its own.
 	 */
-	mobile(raw: string, country?: string): string {
+	mobile(country: string, raw: string): string {
 		const parsed = parsePhoneNumberFromString(raw.trim(), country as never);
 		return parsed?.isValid() ? parsed.number : '';
 	},

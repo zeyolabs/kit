@@ -5,6 +5,7 @@ import {
 	Time as timeImport,
 	ZonedDateTime,
 } from '@internationalized/date';
+import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { z } from 'zod';
 
 import { Datetime, Days } from './datetime';
@@ -40,10 +41,10 @@ export const Schema = {
 		.string()
 		.regex(/^[+0-9 ]+$/, 'invalid phone number. Only +, digits, and spaces are allowed.'),
 
-	/** A valid international mobile number (`+` and country code), normalised to E.164. */
+	/** A stored mobile number: valid, with its `+` country code, normalised to E.164. */
 	Mobile: z.string().transform((raw, ctx) => {
-		const mobile = Normalize.mobile(raw);
-		if (mobile === '') {
+		const parsed = parsePhoneNumberFromString(raw.trim());
+		if (!parsed?.isValid()) {
 			ctx.issues.push({
 				code: 'custom',
 				input: raw,
@@ -51,7 +52,7 @@ export const Schema = {
 			});
 			return z.NEVER;
 		}
-		return mobile;
+		return parsed.number;
 	}),
 
 	/** 6-digit hex color string (without leading `#`) */

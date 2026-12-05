@@ -35,21 +35,21 @@ describe('Normalize.xHandle', () => {
 
 describe('Normalize.mobile', () => {
 	it.each([
-		['+44 7412 345678', undefined, '+447412345678'],
-		['+33 6 12 34 56 78', undefined, '+33612345678'],
-		['07412 345678', 'GB', '+447412345678'],
-		['6 12 34 56 78', 'FR', '+33612345678'],
-	])('reads %s as %s', (raw, country, expected) => {
-		expect(Normalize.mobile(raw, country)).toBe(expected);
+		['GB', '+44 7412 345678', '+447412345678'],
+		['GB', '07412 345678', '+447412345678'],
+		['FR', '6 12 34 56 78', '+33612345678'],
+		['GB', '+33 6 12 34 56 78', '+33612345678'],
+	])('reads %s %s as %s', (country, raw, expected) => {
+		expect(Normalize.mobile(country, raw)).toBe(expected);
 	});
 
 	it.each([
-		['', undefined],
-		['abc', 'GB'],
-		['07412 345678', undefined],
-		['+44 7412 34567845', undefined],
-	])('rejects %s', (raw, country) => {
-		expect(Normalize.mobile(raw, country)).toBe('');
+		['GB', ''],
+		['GB', 'abc'],
+		['FR', '07412 345678'],
+		['GB', '+44 7412 34567845'],
+	])('rejects %s %s', (country, raw) => {
+		expect(Normalize.mobile(country, raw)).toBe('');
 	});
 });
 
