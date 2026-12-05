@@ -1,7 +1,7 @@
 {
 	"name": "@zeyolabs/kit",
 	"version": "2026.11.6",
-	"description": "Shared SvelteKit-on-Cloudflare server toolkit: remote-function wrappers, passwordless auth (email codes + passkeys), email over Amazon SES, Cloudflare context, monitoring, storage clients, utils and the ESLint config.",
+	"description": "Shared SvelteKit-on-Cloudflare server toolkit: remote-function wrappers, email over Amazon SES, Cloudflare context, monitoring, storage clients, utils and the ESLint config.",
 	"type": "module",
 	"repository": {
 		"type": "git",
@@ -115,7 +115,6 @@
 		"@eslint/js": "10.0.1",
 		"@internationalized/date": "3.12.4",
 		"@sentry/cloudflare": "11.12.0",
-		"@simplewebauthn/server": "14.1.0",
 		"aws4fetch": "1.0.20",
 		"eslint-config-prettier": "10.1.8",
 		"libphonenumber-js": "1.13.18",

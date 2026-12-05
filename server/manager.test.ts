@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { Membership } from '../auth/accounts/accounts';
+import type { Membership } from './permissions';
 
 import { backgroundPublisher, mutation } from './layers';
 import { requirePermission, withPermission } from './manager';

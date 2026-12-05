@@ -1,4 +1,4 @@
-import { Error403 } from '../../utils/errors';
+import { Error403 } from '../utils/errors';
 
 // Permissions and policies. Pure (no db), so pages can use them too, e.g. to hide a button.
 //
@@ -23,6 +23,8 @@ const ACCOUNT_PERMISSIONS = [
 
 export const BUILT_IN_POLICY_KEYS = ['owner', 'admin', 'member'] as const;
 export type BuiltInPolicyKey = (typeof BUILT_IN_POLICY_KEYS)[number];
+
+export type Membership = { accountId: number; policy: Policy; userId: number };
 
 export type Policy = {
 	builtIn: boolean;
