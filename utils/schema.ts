@@ -5,6 +5,7 @@ import {
 	Time as timeImport,
 	ZonedDateTime,
 } from '@internationalized/date';
+import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { z } from 'zod';
 
 import { Datetime, Days } from './datetime';
@@ -39,6 +40,20 @@ export const Schema = {
 	Phone: z
 		.string()
 		.regex(/^[+0-9 ]+$/, 'invalid phone number. Only +, digits, and spaces are allowed.'),
+
+	/** A stored mobile number: valid, with its `+` country code, normalised to E.164. */
+	Mobile: z.string().transform((raw, ctx) => {
+		const parsed = parsePhoneNumberFromString(raw.trim());
+		if (!parsed?.isValid()) {
+			ctx.issues.push({
+				code: 'custom',
+				input: raw,
+				message: 'enter a valid mobile number, starting with the country code (e.g. +44)',
+			});
+			return z.NEVER;
+		}
+		return parsed.number;
+	}),
 
 	/** 6-digit hex color string (without leading `#`) */
 	HexColor: z
@@ -154,6 +169,21 @@ export const Schema = {
 	/** Type string which is trimmed before being validated against `typeTo`. */
 	trimTo<T extends z.ZodType<string, string>>(typeTo: T) {
 		return z.string().trim().pipe(typeTo);
+	},
+
+	/** Object `.check()` that adds an issue on `path` when the postcode does not fit its country
+	 *  (see `Normalize.postcode`); `pick` reads the country and postcode from the parsed value. */
+	postcodeCheck<T>(path: string, pick: (value: T) => { country: string; postcode: string }) {
+		return (ctx: z.core.ParsePayload<T>) => {
+			const { country, postcode } = pick(ctx.value);
+			if (Normalize.postcode(country, postcode) !== '') return;
+			ctx.issues.push({
+				code: 'custom',
+				input: ctx.value,
+				message: country === 'GB' ? 'invalid postcode' : 'postcode is required',
+				path: [path],
+			});
+		};
 	},
 
 	/** A fixed-length numeric PIN string (default 6 digits). */

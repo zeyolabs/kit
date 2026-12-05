@@ -1,3 +1,5 @@
+import { parsePhoneNumberFromString } from 'libphonenumber-js';
+
 const HTML_ESCAPES: Record<string, string> = {
 	"'": '&#39;',
 	'"': '&quot;',
@@ -47,5 +49,10 @@ export const Format = {
 			return `$${(amount / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
 		if (amount >= 1_000_000) return `$${(amount / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
 		return `$${amount.toLocaleString('en-US')}`;
+	},
+
+	/** A stored E.164 mobile number for people to read (`+447412345678` → `+44 7412 345678`); `''` when it does not parse. */
+	mobile(value: string): string {
+		return parsePhoneNumberFromString(value.trim())?.formatInternational() ?? '';
 	},
 };

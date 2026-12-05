@@ -32,3 +32,36 @@ describe('Normalize.xHandle', () => {
 		expect(Normalize.xHandle('   ')).toBe('');
 	});
 });
+
+describe('Normalize.mobile', () => {
+	it.each([
+		['GB', '+44 7412 345678', '+447412345678'],
+		['GB', '07412 345678', '+447412345678'],
+		['FR', '6 12 34 56 78', '+33612345678'],
+		['GB', '+33 6 12 34 56 78', '+33612345678'],
+	])('reads %s %s as %s', (country, raw, expected) => {
+		expect(Normalize.mobile(country, raw)).toBe(expected);
+	});
+
+	it.each([
+		['GB', ''],
+		['GB', 'abc'],
+		['FR', '07412 345678'],
+		['GB', '+44 7412 34567845'],
+	])('rejects %s %s', (country, raw) => {
+		expect(Normalize.mobile(country, raw)).toBe('');
+	});
+});
+
+describe('Normalize.postcode', () => {
+	it('keeps the UK format strict, uppercase, without a space', () => {
+		expect(Normalize.postcode('GB', 'kt3 6dd')).toBe('KT36DD');
+		expect(Normalize.postcode('GB', '12345')).toBe('');
+	});
+
+	it('takes any non-empty postcode abroad, tidied', () => {
+		expect(Normalize.postcode('FR', ' 75001 ')).toBe('75001');
+		expect(Normalize.postcode('NL', '1234  ab')).toBe('1234 AB');
+		expect(Normalize.postcode('US', '')).toBe('');
+	});
+});
