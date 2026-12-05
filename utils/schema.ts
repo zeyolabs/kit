@@ -40,6 +40,20 @@ export const Schema = {
 		.string()
 		.regex(/^[+0-9 ]+$/, 'invalid phone number. Only +, digits, and spaces are allowed.'),
 
+	/** A valid international phone number (`+` and country code), normalised to E.164. */
+	PhoneNumber: z.string().transform((raw, ctx) => {
+		const phone = Normalize.phone(raw);
+		if (phone === '') {
+			ctx.issues.push({
+				code: 'custom',
+				input: raw,
+				message: 'enter a valid phone number, starting with the country code (e.g. +44)',
+			});
+			return z.NEVER;
+		}
+		return phone;
+	}),
+
 	/** 6-digit hex color string (without leading `#`) */
 	HexColor: z
 		.string({ error: 'please pick a color' })
@@ -154,6 +168,21 @@ export const Schema = {
 	/** Type string which is trimmed before being validated against `typeTo`. */
 	trimTo<T extends z.ZodType<string, string>>(typeTo: T) {
 		return z.string().trim().pipe(typeTo);
+	},
+
+	/** Object `.check()` that adds an issue on `path` when the postcode does not fit its country
+	 *  (see `Normalize.postcode`); `pick` reads the country and postcode from the parsed value. */
+	postcodeCheck<T>(path: string, pick: (value: T) => { country: string; postcode: string }) {
+		return (ctx: z.core.ParsePayload<T>) => {
+			const { country, postcode } = pick(ctx.value);
+			if (Normalize.postcode(country, postcode) !== '') return;
+			ctx.issues.push({
+				code: 'custom',
+				input: ctx.value,
+				message: country === 'GB' ? 'invalid postcode' : 'postcode is required',
+				path: [path],
+			});
+		};
 	},
 
 	/** A fixed-length numeric PIN string (default 6 digits). */

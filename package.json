@@ -118,6 +118,7 @@
 		"@simplewebauthn/server": "14.1.0",
 		"aws4fetch": "1.0.20",
 		"eslint-config-prettier": "10.1.8",
+		"libphonenumber-js": "1.13.18",
 		"eslint-plugin-drizzle": "0.2.3",
 		"eslint-plugin-perfectionist": "5.13.0",
 		"eslint-plugin-svelte": "3.24.1",

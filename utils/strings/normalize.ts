@@ -1,4 +1,7 @@
+import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { parse } from 'tldts';
+
+const UK_POSTCODE = /^[A-Z]{1,2}[0-9]{1,2}[A-Z]?\s?[0-9][A-Z]{2}$/i;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -66,6 +69,33 @@ export const Normalize = {
 		} catch {
 			return trimmed.replace(/^@/, '');
 		}
+	},
+
+	/**
+	 * A phone number as E.164 (`+447412345678`), or `''` when it is not a valid number. A number
+	 * without a leading `+` needs `country` (ISO 3166-1 alpha-2) to be read.
+	 */
+	phone(raw: string, country?: string): string {
+		const parsed = parsePhoneNumberFromString(raw.trim(), country as never);
+		return parsed?.isValid() ? parsed.number : '';
+	},
+
+	/** An E.164 number in international form for people to read (`+44 7412 345678`); `''` when it does not parse. */
+	phoneInternational(raw: string): string {
+		return parsePhoneNumberFromString(raw.trim())?.formatInternational() ?? '';
+	},
+
+	/**
+	 * A postcode in its stored form, or `''` when it is not valid for the country. GB must match
+	 * the UK format (uppercase, no space: `KT36DD`); any other country takes non-empty free text
+	 * (uppercase, spaces collapsed), as formats differ too much for one rule.
+	 */
+	postcode(country: string, raw: string): string {
+		const value = raw.trim();
+		if (country === 'GB') {
+			return UK_POSTCODE.test(value) ? value.toUpperCase().replace(/\s/g, '') : '';
+		}
+		return value.toUpperCase().replace(/\s+/g, ' ');
 	},
 };
 

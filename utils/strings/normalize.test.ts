@@ -32,3 +32,46 @@ describe('Normalize.xHandle', () => {
 		expect(Normalize.xHandle('   ')).toBe('');
 	});
 });
+
+describe('Normalize.phone', () => {
+	it.each([
+		['+44 7412 345678', undefined, '+447412345678'],
+		['+33 6 12 34 56 78', undefined, '+33612345678'],
+		['07412 345678', 'GB', '+447412345678'],
+		['6 12 34 56 78', 'FR', '+33612345678'],
+	])('reads %s as %s', (raw, country, expected) => {
+		expect(Normalize.phone(raw, country)).toBe(expected);
+	});
+
+	it.each([
+		['', undefined],
+		['abc', 'GB'],
+		['07412 345678', undefined],
+		['+44 7412 34567845', undefined],
+	])('rejects %s', (raw, country) => {
+		expect(Normalize.phone(raw, country)).toBe('');
+	});
+});
+
+describe('Normalize.phoneInternational', () => {
+	it('shows an E.164 number in international form', () => {
+		expect(Normalize.phoneInternational('+447412345678')).toBe('+44 7412 345678');
+	});
+
+	it('returns empty string when it does not parse', () => {
+		expect(Normalize.phoneInternational('nonsense')).toBe('');
+	});
+});
+
+describe('Normalize.postcode', () => {
+	it('keeps the UK format strict, uppercase, without a space', () => {
+		expect(Normalize.postcode('GB', 'kt3 6dd')).toBe('KT36DD');
+		expect(Normalize.postcode('GB', '12345')).toBe('');
+	});
+
+	it('takes any non-empty postcode abroad, tidied', () => {
+		expect(Normalize.postcode('FR', ' 75001 ')).toBe('75001');
+		expect(Normalize.postcode('NL', '1234  ab')).toBe('1234 AB');
+		expect(Normalize.postcode('US', '')).toBe('');
+	});
+});
