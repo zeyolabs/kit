@@ -53,16 +53,6 @@ describe('Normalize.mobile', () => {
 	});
 });
 
-describe('Normalize.mobileInternational', () => {
-	it('shows an E.164 number in international form', () => {
-		expect(Normalize.mobileInternational('+447412345678')).toBe('+44 7412 345678');
-	});
-
-	it('returns empty string when it does not parse', () => {
-		expect(Normalize.mobileInternational('nonsense')).toBe('');
-	});
-});
-
 describe('Normalize.postcode', () => {
 	it('keeps the UK format strict, uppercase, without a space', () => {
 		expect(Normalize.postcode('GB', 'kt3 6dd')).toBe('KT36DD');

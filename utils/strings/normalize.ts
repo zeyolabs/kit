@@ -80,11 +80,6 @@ export const Normalize = {
 		return parsed?.isValid() ? parsed.number : '';
 	},
 
-	/** An E.164 number in international form for people to read (`+44 7412 345678`); `''` when it does not parse. */
-	mobileInternational(raw: string): string {
-		return parsePhoneNumberFromString(raw.trim())?.formatInternational() ?? '';
-	},
-
 	/**
 	 * A postcode in its stored form, or `''` when it is not valid for the country. GB must match
 	 * the UK format (uppercase, no space: `KT36DD`); any other country takes non-empty free text
