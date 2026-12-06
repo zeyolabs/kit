@@ -5,17 +5,56 @@ import { waitUntil } from '../cloudflare/wait-until';
 import { workersEnv } from '../cloudflare/workers-env';
 import { isMalformedFormRequest, logRemoteValidation } from './remote-functions';
 
-/** A public page worth keeping in Cloudflare's cache: an exact path, or everything under a prefix. */
-export type PageCacheRule = ({ exact: string } | { prefix: string }) & { seconds: number };
+/**
+ * A public page worth keeping in Cloudflare's cache: an exact path, or everything under a prefix.
+ * `seconds` is the data centre's own cache. `shared` also keeps the page in the `PAGE_CACHE` KV
+ * namespace for that many seconds (60 or more), so every data centre gets the one render.
+ */
+export type PageCacheRule = ({ exact: string } | { prefix: string }) & {
+	seconds: number;
+	shared?: number;
+};
+
+/** What `PAGE_CACHE` holds per URL: the page's headers and body. */
+type SharedPage = { body: string; headers: [string, string][] };
+
+/** The few `KVNamespace` methods the shared tier uses. */
+type PageKv = {
+	get(key: string, type: 'json'): Promise<null | SharedPage>;
+	put(key: string, value: string, options: { expirationTtl: number }): Promise<void>;
+};
 
 const CACHEABLE_TYPES = /^(text\/html|application\/xml|text\/xml)\b/;
 
-function cacheTtl(rules: readonly PageCacheRule[], pathname: string): null | number {
+/** KV's shortest expiry. */
+const KV_MIN_TTL = 60;
+
+function cacheRule(rules: readonly PageCacheRule[], pathname: string): null | PageCacheRule {
 	for (const rule of rules) {
 		const hit = 'exact' in rule ? pathname === rule.exact : pathname.startsWith(rule.prefix);
-		if (hit) return rule.seconds;
+		if (hit) return rule;
 	}
 	return null;
+}
+
+async function pageKv(): Promise<null | PageKv> {
+	const { PAGE_CACHE } = await workersEnv();
+	return (PAGE_CACHE as PageKv | undefined) ?? null;
+}
+
+/** A shared-tier read that fails (KV down, over the free daily reads) renders the page instead. */
+async function readShared(kv: PageKv, key: string): Promise<null | SharedPage> {
+	try {
+		return await kv.get(key, 'json');
+	} catch {
+		return null;
+	}
+}
+
+function withMark(response: Response, mark: 'HIT' | 'MISS' | 'SHARED'): Response {
+	const marked = new Response(response.body, response);
+	marked.headers.set('X-Page-Cache', mark);
+	return marked;
 }
 
 /**
@@ -70,23 +109,30 @@ export const AppHooks = {
 	 * visitor, a basket) and a response that sets one always go to the app, as does anything but a
 	 * 200 page or XML. Put it before the handles that read the session, so a hit skips them. The
 	 * cache is per URL, so the same nonce and data go to everyone for `seconds`.
+	 *
+	 * Cloudflare's cache belongs to one data centre, so each one renders the page again. A rule with
+	 * `shared` also keeps the page in the `PAGE_CACHE` KV namespace, read on a local miss, so all of
+	 * them share one render. Each render writes KV once: Workers Free allows 1,000 writes and
+	 * 100,000 reads a day, so give `shared` only to a handful of pages, for minutes, not seconds.
+	 * Without the binding, `shared` is ignored.
 	 */
 	pageCache(rules: readonly PageCacheRule[]): Handle {
 		return async ({ event, resolve }) => {
-			const seconds = cacheTtl(rules, event.url.pathname);
+			const rule = cacheRule(rules, event.url.pathname);
 			const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
-			if (!cache || seconds === null || event.request.method !== 'GET') return resolve(event);
+			if (!cache || rule === null || event.request.method !== 'GET') return resolve(event);
 			if (event.request.headers.has('cookie')) return resolve(event);
 
-			const key = new Request(`${event.url.origin}${event.url.pathname}${event.url.search}`);
+			const url = `${event.url.origin}${event.url.pathname}${event.url.search}`;
+			const key = new Request(url);
 			const hit = await cache.match(key);
-			if (hit) {
-				const response = new Response(hit.body, hit);
-				response.headers.set('X-Page-Cache', 'HIT');
-				return response;
-			}
+			if (hit) return withMark(hit, 'HIT');
 
-			const response = await resolve(event);
+			const kv = rule.shared ? await pageKv() : null;
+			const shared = kv ? await readShared(kv, url) : null;
+			const response = shared
+				? new Response(shared.body, { headers: shared.headers })
+				: await resolve(event);
 			const type = response.headers.get('content-type') ?? '';
 			if (
 				response.status !== 200 ||
@@ -96,11 +142,15 @@ export const AppHooks = {
 				return response;
 			}
 			const stored = new Response(response.clone().body, response);
-			stored.headers.set('Cache-Control', `public, max-age=${seconds}`);
+			stored.headers.set('Cache-Control', `public, max-age=${rule.seconds}`);
 			void waitUntil(cache.put(key, stored));
-			const fresh = new Response(response.body, response);
-			fresh.headers.set('X-Page-Cache', 'MISS');
-			return fresh;
+			if (kv && !shared) {
+				const body = await response.clone().text();
+				const page: SharedPage = { body, headers: [...response.headers] };
+				const expirationTtl = Math.max(rule.shared ?? 0, KV_MIN_TTL);
+				void waitUntil(kv.put(url, JSON.stringify(page), { expirationTtl }).catch(() => {}));
+			}
+			return withMark(response, shared ? 'SHARED' : 'MISS');
 		};
 	},
 
