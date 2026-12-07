@@ -81,6 +81,12 @@ unexpected errors. `AppHooks` (`@zeyolabs/kit/server/hooks`) sets security heade
 never cached or indexed). `SentryConfig` (`@zeyolabs/kit/monitoring/sentry`) is the options builder
 underneath, for setups these don't cover.
 
+`AppHooks.pageCache(rules)` keeps anonymous public pages in the data centre's cache for a rule's
+`seconds`. Cloudflare's cache is per data centre, so a rule with `shared: <seconds>` also keeps the page
+in a KV namespace bound as `PAGE_CACHE` (through `PageCacheClient`, `@zeyolabs/kit/cloudflare/page-cache`, which uses `KvClient`) (`kv_namespaces` in `wrangler.jsonc`, in each env), so
+every data centre shares one render. Each render is one KV write and Workers Free allows 1,000 a day,
+so keep `shared` to a few pages, for minutes.
+
 ## Developing against an app
 
 `pnpm link ../kit` in the app while working on both; publish, then pin the new version.

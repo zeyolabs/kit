@@ -2,6 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/server', () => ({ command: vi.fn(), form: vi.fn(), query: vi.fn() }));
 vi.mock('./logger', () => ({ logger: { error: vi.fn() } }));
+const bindings: Record<string, unknown> = {};
+vi.mock('../cloudflare/workers-env', () => ({ workersEnv: () => Promise.resolve(bindings) }));
+const background: Promise<unknown>[] = [];
+vi.mock('../cloudflare/wait-until', () => ({
+	waitUntil: (promise: Promise<unknown>) => background.push(promise),
+}));
+/** Waits for what the hook handed to `waitUntil` (the cache writes). */
+const settle = () => Promise.all(background.splice(0));
 
 const { AppHooks } = await import('./hooks');
 const { logger } = await import('./logger');
@@ -124,6 +132,7 @@ describe('AppHooks.pageCache', () => {
 		const first = run('/');
 		expect((await first.response).headers.get('X-Page-Cache')).toBe('MISS');
 		expect(first.resolve).toHaveBeenCalledOnce();
+		await settle();
 		expect(cache.put.mock.calls[0][1].headers.get('Cache-Control')).toBe('public, max-age=60');
 
 		const second = run('/');
@@ -135,6 +144,7 @@ describe('AppHooks.pageCache', () => {
 
 	it('uses the rule that matches, by prefix, and leaves other paths alone', async () => {
 		await run('/category/keycaps').response;
+		await settle();
 		expect(cache.put.mock.calls[0][1].headers.get('Cache-Control')).toBe('public, max-age=120');
 		const other = run('/basket');
 		await other.response;
@@ -163,5 +173,101 @@ describe('AppHooks.pageCache', () => {
 		} as unknown as HandleInput);
 		await json;
 		expect(cache.put).not.toHaveBeenCalled();
+	});
+});
+
+describe('AppHooks.pageCache shared tier', () => {
+	const local = new Map<string, Response>();
+	const cache = {
+		match: (key: Request) => Promise.resolve(local.get(key.url)?.clone()),
+		put: (key: Request, response: Response) => {
+			local.set(key.url, response.clone());
+			return Promise.resolve();
+		},
+	};
+	const kvStore = new Map<string, string>();
+	const kv = {
+		get: vi.fn((key: string) => Promise.resolve(kvStore.get(key) ?? null)),
+		put: vi.fn((key: string, value: string) => {
+			kvStore.set(key, value);
+			return Promise.resolve();
+		}),
+	};
+	const rules = [
+		{ exact: '/', seconds: 60, shared: 600 },
+		{ prefix: '/product/', seconds: 60 },
+	];
+
+	function run(path: string) {
+		const request = new Request(`https://shop.test${path}`);
+		const resolve = vi.fn(() =>
+			Promise.resolve(
+				new Response('<html>home</html>', {
+					headers: {
+						'content-security-policy': "script-src 'nonce-a'",
+						'content-type': 'text/html',
+					},
+				})
+			)
+		);
+		const event = { request, url: new URL(request.url) };
+		return {
+			resolve,
+			response: AppHooks.pageCache(rules)({ event, resolve } as unknown as HandleInput),
+		};
+	}
+
+	beforeEach(() => {
+		local.clear();
+		kvStore.clear();
+		kv.get.mockClear();
+		kv.put.mockClear();
+		bindings.PAGE_CACHE = kv;
+		vi.stubGlobal('caches', { default: cache });
+	});
+	afterEach(() => {
+		delete bindings.PAGE_CACHE;
+		vi.unstubAllGlobals();
+	});
+
+	it('stores a render in KV, and another data centre serves it without rendering', async () => {
+		await run('/').response;
+		await settle();
+		expect(kv.put).toHaveBeenCalledWith('https://shop.test/', expect.any(String), {
+			expirationTtl: 600,
+		});
+
+		local.clear(); // a different data centre: empty local cache, same KV
+		const other = run('/');
+		const response = await other.response;
+		await settle();
+		expect(other.resolve).not.toHaveBeenCalled();
+		expect(response.headers.get('X-Page-Cache')).toBe('SHARED');
+		expect(response.headers.get('content-security-policy')).toBe("script-src 'nonce-a'");
+		expect(await response.text()).toBe('<html>home</html>');
+		expect(kv.put).toHaveBeenCalledOnce();
+
+		const again = await run('/').response;
+		expect(again.headers.get('X-Page-Cache')).toBe('HIT');
+	});
+
+	it('leaves rules without `shared` out of KV', async () => {
+		await run('/product/a').response;
+		expect(kv.get).not.toHaveBeenCalled();
+		expect(kv.put).not.toHaveBeenCalled();
+	});
+
+	it('renders when KV fails', async () => {
+		kv.get.mockRejectedValueOnce(new Error('over the daily limit'));
+		const first = run('/');
+		expect((await first.response).headers.get('X-Page-Cache')).toBe('MISS');
+		expect(first.resolve).toHaveBeenCalledOnce();
+	});
+
+	it('works as before without the binding', async () => {
+		delete bindings.PAGE_CACHE;
+		const first = run('/');
+		expect((await first.response).headers.get('X-Page-Cache')).toBe('MISS');
+		expect(kv.get).not.toHaveBeenCalled();
 	});
 });
