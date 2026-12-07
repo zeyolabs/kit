@@ -83,7 +83,7 @@ underneath, for setups these don't cover.
 
 `AppHooks.pageCache(rules)` keeps anonymous public pages in the data centre's cache for a rule's
 `seconds`. Cloudflare's cache is per data centre, so a rule with `shared: <seconds>` also keeps the page
-in a KV namespace bound as `PAGE_CACHE` (`kv_namespaces` in `wrangler.jsonc`, in each env), so
+in a KV namespace bound as `PAGE_CACHE` (read through `KvClient`, `@zeyolabs/kit/cloudflare/kv`) (`kv_namespaces` in `wrangler.jsonc`, in each env), so
 every data centre shares one render. Each render is one KV write and Workers Free allows 1,000 a day,
 so keep `shared` to a few pages, for minutes.
 

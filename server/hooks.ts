@@ -1,6 +1,7 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
 
 import { runWithContext } from '../cloudflare/context';
+import { type IKvClient, type KvBinding, KvClient } from '../cloudflare/kv/client';
 import { waitUntil } from '../cloudflare/wait-until';
 import { workersEnv } from '../cloudflare/workers-env';
 import { isMalformedFormRequest, logRemoteValidation } from './remote-functions';
@@ -18,16 +19,7 @@ export type PageCacheRule = ({ exact: string } | { prefix: string }) & {
 /** What `PAGE_CACHE` holds per URL: the page's headers and body. */
 type SharedPage = { body: string; headers: [string, string][] };
 
-/** The few `KVNamespace` methods the shared tier uses. */
-type PageKv = {
-	get(key: string, type: 'json'): Promise<null | SharedPage>;
-	put(key: string, value: string, options: { expirationTtl: number }): Promise<void>;
-};
-
 const CACHEABLE_TYPES = /^(text\/html|application\/xml|text\/xml)\b/;
-
-/** KV's shortest expiry. */
-const KV_MIN_TTL = 60;
 
 function cacheRule(rules: readonly PageCacheRule[], pathname: string): null | PageCacheRule {
 	for (const rule of rules) {
@@ -37,18 +29,9 @@ function cacheRule(rules: readonly PageCacheRule[], pathname: string): null | Pa
 	return null;
 }
 
-async function pageKv(): Promise<null | PageKv> {
+async function pageKv(): Promise<IKvClient | null> {
 	const { PAGE_CACHE } = await workersEnv();
-	return (PAGE_CACHE as PageKv | undefined) ?? null;
-}
-
-/** A shared-tier read that fails (KV down, over the free daily reads) renders the page instead. */
-async function readShared(kv: PageKv, key: string): Promise<null | SharedPage> {
-	try {
-		return await kv.get(key, 'json');
-	} catch {
-		return null;
-	}
+	return PAGE_CACHE ? new KvClient(PAGE_CACHE as KvBinding) : null;
 }
 
 function withMark(response: Response, mark: 'HIT' | 'MISS' | 'SHARED'): Response {
@@ -129,7 +112,7 @@ export const AppHooks = {
 			if (hit) return withMark(hit, 'HIT');
 
 			const kv = rule.shared ? await pageKv() : null;
-			const shared = kv ? await readShared(kv, url) : null;
+			const shared = kv ? await kv.getJson<SharedPage>(url) : null;
 			const response = shared
 				? new Response(shared.body, { headers: shared.headers })
 				: await resolve(event);
@@ -147,8 +130,7 @@ export const AppHooks = {
 			if (kv && !shared) {
 				const body = await response.clone().text();
 				const page: SharedPage = { body, headers: [...response.headers] };
-				const expirationTtl = Math.max(rule.shared ?? 0, KV_MIN_TTL);
-				void waitUntil(kv.put(url, JSON.stringify(page), { expirationTtl }).catch(() => {}));
+				void waitUntil(kv.putJson(url, page, rule.shared ?? 0));
 			}
 			return withMark(response, shared ? 'SHARED' : 'MISS');
 		};
