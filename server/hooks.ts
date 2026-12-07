@@ -12,14 +12,14 @@ import { isMalformedFormRequest, logRemoteValidation } from './remote-functions'
  * `seconds` is the data centre's own cache. `shared` also keeps the page in the `PAGE_CACHE` KV
  * namespace for that many seconds (60 or more), so every data centre gets the one render.
  */
-export type PageCacheRule = ({ exact: string } | { prefix: string }) & {
+export type PublicPageRule = ({ exact: string } | { prefix: string }) & {
 	seconds: number;
 	shared?: number;
 };
 
 const CACHEABLE_TYPES = /^(text\/html|application\/xml|text\/xml)\b/;
 
-function cacheRule(rules: readonly PageCacheRule[], pathname: string): null | PageCacheRule {
+function cacheRule(rules: readonly PublicPageRule[], pathname: string): null | PublicPageRule {
 	for (const rule of rules) {
 		const hit = 'exact' in rule ? pathname === rule.exact : pathname.startsWith(rule.prefix);
 		if (hit) return rule;
@@ -100,7 +100,7 @@ export const AppHooks = {
 	 * 100,000 reads a day, so give `shared` only to a handful of pages, for minutes, not seconds.
 	 * Without the binding, `shared` is ignored.
 	 */
-	pageCache(rules: readonly PageCacheRule[]): Handle {
+	cachePublicPages(rules: readonly PublicPageRule[]): Handle {
 		return async ({ event, resolve }) => {
 			const rule = cacheRule(rules, event.url.pathname);
 			if (rule === null || event.request.method !== 'GET') return resolve(event);
