@@ -1,5 +1,5 @@
 // Whole pages in Cloudflare's cache. No ambient context, no app-specific knowledge: the caches are
-// passed in; `AppHooks.cachePublicPages` decides which pages and builds this from the Workers runtime.
+// passed in; `AppHooks.pageCache` decides which pages and builds this from the Workers runtime.
 
 import type { IKvClient } from '../kv/client';
 

@@ -91,7 +91,7 @@ describe('AppHooks.securityHeaders', () => {
 	});
 });
 
-describe('AppHooks.cachePublicPages', () => {
+describe('AppHooks.pageCache', () => {
 	const store = new Map<string, Response>();
 	const cache = {
 		match: vi.fn((key: Request) => Promise.resolve(store.get(key.url)?.clone())),
@@ -116,7 +116,7 @@ describe('AppHooks.cachePublicPages', () => {
 		const event = { request, url: new URL(request.url) };
 		return {
 			resolve,
-			response: AppHooks.cachePublicPages(rules)({ event, resolve } as unknown as HandleInput),
+			response: AppHooks.pageCache(rules)({ event, resolve } as unknown as HandleInput),
 		};
 	}
 
@@ -155,7 +155,7 @@ describe('AppHooks.cachePublicPages', () => {
 	it('never caches a request with cookies, a non-GET, or a response that sets a cookie', async () => {
 		await run('/', { cookie: 'session=abc' }).response;
 		await run('/', { method: 'POST' }).response;
-		const setsCookie = AppHooks.cachePublicPages(rules)({
+		const setsCookie = AppHooks.pageCache(rules)({
 			event: { request: new Request('https://shop.test/'), url: new URL('https://shop.test/') },
 			resolve: () =>
 				Promise.resolve(
@@ -167,7 +167,7 @@ describe('AppHooks.cachePublicPages', () => {
 	});
 
 	it('does not store errors or non-page responses', async () => {
-		const json = AppHooks.cachePublicPages(rules)({
+		const json = AppHooks.pageCache(rules)({
 			event: { request: new Request('https://shop.test/'), url: new URL('https://shop.test/') },
 			resolve: () => Promise.resolve(Response.json({ a: 1 })),
 		} as unknown as HandleInput);
@@ -176,7 +176,7 @@ describe('AppHooks.cachePublicPages', () => {
 	});
 });
 
-describe('AppHooks.cachePublicPages shared tier', () => {
+describe('AppHooks.pageCache shared tier', () => {
 	const local = new Map<string, Response>();
 	const cache = {
 		match: (key: Request) => Promise.resolve(local.get(key.url)?.clone()),
@@ -213,7 +213,7 @@ describe('AppHooks.cachePublicPages shared tier', () => {
 		const event = { request, url: new URL(request.url) };
 		return {
 			resolve,
-			response: AppHooks.cachePublicPages(rules)({ event, resolve } as unknown as HandleInput),
+			response: AppHooks.pageCache(rules)({ event, resolve } as unknown as HandleInput),
 		};
 	}
 
