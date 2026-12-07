@@ -4,9 +4,12 @@ vi.mock('$app/server', () => ({ command: vi.fn(), form: vi.fn(), query: vi.fn() 
 vi.mock('./logger', () => ({ logger: { error: vi.fn() } }));
 const bindings: Record<string, unknown> = {};
 vi.mock('../cloudflare/workers-env', () => ({ workersEnv: () => Promise.resolve(bindings) }));
+const background: Promise<unknown>[] = [];
 vi.mock('../cloudflare/wait-until', () => ({
-	waitUntil: (promise: Promise<unknown>) => promise,
+	waitUntil: (promise: Promise<unknown>) => background.push(promise),
 }));
+/** Waits for what the hook handed to `waitUntil` (the cache writes). */
+const settle = () => Promise.all(background.splice(0));
 
 const { AppHooks } = await import('./hooks');
 const { logger } = await import('./logger');
@@ -129,6 +132,7 @@ describe('AppHooks.pageCache', () => {
 		const first = run('/');
 		expect((await first.response).headers.get('X-Page-Cache')).toBe('MISS');
 		expect(first.resolve).toHaveBeenCalledOnce();
+		await settle();
 		expect(cache.put.mock.calls[0][1].headers.get('Cache-Control')).toBe('public, max-age=60');
 
 		const second = run('/');
@@ -140,6 +144,7 @@ describe('AppHooks.pageCache', () => {
 
 	it('uses the rule that matches, by prefix, and leaves other paths alone', async () => {
 		await run('/category/keycaps').response;
+		await settle();
 		expect(cache.put.mock.calls[0][1].headers.get('Cache-Control')).toBe('public, max-age=120');
 		const other = run('/basket');
 		await other.response;
@@ -182,9 +187,7 @@ describe('AppHooks.pageCache shared tier', () => {
 	};
 	const kvStore = new Map<string, string>();
 	const kv = {
-		get: vi.fn((key: string) =>
-			Promise.resolve(kvStore.has(key) ? JSON.parse(kvStore.get(key)!) : null)
-		),
+		get: vi.fn((key: string) => Promise.resolve(kvStore.get(key) ?? null)),
 		put: vi.fn((key: string, value: string) => {
 			kvStore.set(key, value);
 			return Promise.resolve();
@@ -229,7 +232,7 @@ describe('AppHooks.pageCache shared tier', () => {
 
 	it('stores a render in KV, and another data centre serves it without rendering', async () => {
 		await run('/').response;
-		await Promise.resolve();
+		await settle();
 		expect(kv.put).toHaveBeenCalledWith('https://shop.test/', expect.any(String), {
 			expirationTtl: 600,
 		});
@@ -237,6 +240,7 @@ describe('AppHooks.pageCache shared tier', () => {
 		local.clear(); // a different data centre: empty local cache, same KV
 		const other = run('/');
 		const response = await other.response;
+		await settle();
 		expect(other.resolve).not.toHaveBeenCalled();
 		expect(response.headers.get('X-Page-Cache')).toBe('SHARED');
 		expect(response.headers.get('content-security-policy')).toBe("script-src 'nonce-a'");

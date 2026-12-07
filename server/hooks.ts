@@ -1,7 +1,8 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
 
 import { runWithContext } from '../cloudflare/context';
-import { type IKvClient, type KvBinding, KvClient } from '../cloudflare/kv/client';
+import { type KvBinding, KvClient } from '../cloudflare/kv/client';
+import { type IPageCacheClient, PageCacheClient } from '../cloudflare/page-cache/client';
 import { waitUntil } from '../cloudflare/wait-until';
 import { workersEnv } from '../cloudflare/workers-env';
 import { isMalformedFormRequest, logRemoteValidation } from './remote-functions';
@@ -16,9 +17,6 @@ export type PageCacheRule = ({ exact: string } | { prefix: string }) & {
 	shared?: number;
 };
 
-/** What `PAGE_CACHE` holds per URL: the page's headers and body. */
-type SharedPage = { body: string; headers: [string, string][] };
-
 const CACHEABLE_TYPES = /^(text\/html|application\/xml|text\/xml)\b/;
 
 function cacheRule(rules: readonly PageCacheRule[], pathname: string): null | PageCacheRule {
@@ -29,9 +27,12 @@ function cacheRule(rules: readonly PageCacheRule[], pathname: string): null | Pa
 	return null;
 }
 
-async function pageKv(): Promise<IKvClient | null> {
+/** `null` outside the Workers runtime (no `caches`). */
+async function pageCacheClient(): Promise<IPageCacheClient | null> {
+	const local = (globalThis as { caches?: { default?: Cache } }).caches?.default;
+	if (!local) return null;
 	const { PAGE_CACHE } = await workersEnv();
-	return PAGE_CACHE ? new KvClient(PAGE_CACHE as KvBinding) : null;
+	return new PageCacheClient(local, PAGE_CACHE ? new KvClient(PAGE_CACHE as KvBinding) : null);
 }
 
 function withMark(response: Response, mark: 'HIT' | 'MISS' | 'SHARED'): Response {
@@ -102,20 +103,16 @@ export const AppHooks = {
 	pageCache(rules: readonly PageCacheRule[]): Handle {
 		return async ({ event, resolve }) => {
 			const rule = cacheRule(rules, event.url.pathname);
-			const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
-			if (!cache || rule === null || event.request.method !== 'GET') return resolve(event);
+			if (rule === null || event.request.method !== 'GET') return resolve(event);
 			if (event.request.headers.has('cookie')) return resolve(event);
+			const pages = await pageCacheClient();
+			if (!pages) return resolve(event);
 
 			const url = `${event.url.origin}${event.url.pathname}${event.url.search}`;
-			const key = new Request(url);
-			const hit = await cache.match(key);
-			if (hit) return withMark(hit, 'HIT');
+			const hit = await pages.match(url, { shared: rule.shared !== undefined });
+			if (hit?.source === 'local') return withMark(hit.response, 'HIT');
 
-			const kv = rule.shared ? await pageKv() : null;
-			const shared = kv ? await kv.getJson<SharedPage>(url) : null;
-			const response = shared
-				? new Response(shared.body, { headers: shared.headers })
-				: await resolve(event);
+			const response = hit?.response ?? (await resolve(event));
 			const type = response.headers.get('content-type') ?? '';
 			if (
 				response.status !== 200 ||
@@ -124,15 +121,10 @@ export const AppHooks = {
 			) {
 				return response;
 			}
-			const stored = new Response(response.clone().body, response);
-			stored.headers.set('Cache-Control', `public, max-age=${rule.seconds}`);
-			void waitUntil(cache.put(key, stored));
-			if (kv && !shared) {
-				const body = await response.clone().text();
-				const page: SharedPage = { body, headers: [...response.headers] };
-				void waitUntil(kv.putJson(url, page, rule.shared ?? 0));
-			}
-			return withMark(response, shared ? 'SHARED' : 'MISS');
+			// A page from the shared copy is only kept locally; a fresh render goes to both.
+			const sharedSeconds = hit ? undefined : rule.shared;
+			void waitUntil(pages.put(url, response.clone(), { seconds: rule.seconds, sharedSeconds }));
+			return withMark(response, hit ? 'SHARED' : 'MISS');
 		};
 	},
 

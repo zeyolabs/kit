@@ -1,44 +1,72 @@
-// JSON values in Workers KV over a namespace binding. No ambient context, no app-specific
-// knowledge: the binding is passed in; the caller decides where it comes from (e.g. `env.CACHE`).
+// Workers KV over a namespace binding. No ambient context, no app-specific knowledge: the binding
+// is passed in; the caller decides where it comes from (e.g. `env.CACHE`).
+
+/** What KV stores: text (JSON is text), bytes, or a stream of either. */
+export type KvValue = ArrayBuffer | ReadableStream | string;
+
+/** `ttlSeconds`: the value expires after that long (60 or more, KV's minimum). Omit to keep it. */
+export type KvPutOptions = { ttlSeconds?: number };
 
 /** The slice of `KVNamespace` we use. */
 export interface KvBinding {
-	get(key: string, type: 'json'): Promise<unknown>;
-	put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+	delete(key: string): Promise<void>;
+	get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>;
+	get(key: string, type: 'text'): Promise<null | string>;
+	put(key: string, value: KvValue, options?: { expirationTtl?: number }): Promise<void>;
 }
 
 /** Just the shape callers depend on: a test can hand-write a fake object matching this, or use
  *  `FakeKvClient` from `./testing`. */
 export interface IKvClient {
-	/** Never throws. `null` when the key is missing or KV fails (down, or over the daily reads). */
+	delete(key: string): Promise<void>;
+	/** The value as text, or `null` when the key is missing. */
+	get(key: string): Promise<null | string>;
+	/** The value as bytes, or `null` when the key is missing. */
+	getBytes(key: string): Promise<ArrayBuffer | null>;
+	/** The value parsed as JSON, or `null` when the key is missing. */
 	getJson<T>(key: string): Promise<null | T>;
-	/** Never throws: a failed write (e.g. over the daily writes) is logged and dropped. KV's shortest
-	 *  expiry is 60 seconds, so a shorter `ttlSeconds` becomes 60. */
-	putJson(key: string, value: unknown, ttlSeconds: number): Promise<void>;
+	put(key: string, value: KvValue, options?: KvPutOptions): Promise<void>;
+	/** Stores `JSON.stringify(value)`. */
+	putJson(key: string, value: unknown, options?: KvPutOptions): Promise<void>;
 }
 
 /** KV's shortest `expirationTtl`. */
 const MIN_TTL = 60;
 
-/** For values that are fine to lose: a cache in front of something slower or metered. */
+/** Failures (KV down, over the daily reads or writes) throw, as the binding does: a caller that can
+ *  do without the value, like a cache, catches them. */
 export class KvClient implements IKvClient {
 	constructor(private readonly binding: KvBinding) {}
 
-	async getJson<T>(key: string): Promise<null | T> {
-		try {
-			return ((await this.binding.get(key, 'json')) as null | T) ?? null;
-		} catch (e) {
-			console.warn(`kv: ${key} unreadable`, { error: e instanceof Error ? e.message : String(e) });
-			return null;
-		}
+	async delete(key: string): Promise<void> {
+		await this.binding.delete(key);
 	}
 
-	async putJson(key: string, value: unknown, ttlSeconds: number): Promise<void> {
-		try {
-			const expirationTtl = Math.max(Math.ceil(ttlSeconds), MIN_TTL);
-			await this.binding.put(key, JSON.stringify(value), { expirationTtl });
-		} catch (e) {
-			console.warn(`kv: ${key} not written`, { error: e instanceof Error ? e.message : String(e) });
-		}
+	get(key: string): Promise<null | string> {
+		return this.binding.get(key, 'text');
+	}
+
+	getBytes(key: string): Promise<ArrayBuffer | null> {
+		return this.binding.get(key, 'arrayBuffer');
+	}
+
+	async getJson<T>(key: string): Promise<null | T> {
+		const text = await this.get(key);
+		return text === null ? null : (JSON.parse(text) as T);
+	}
+
+	async put(key: string, value: KvValue, options: KvPutOptions = {}): Promise<void> {
+		const { ttlSeconds } = options;
+		await this.binding.put(
+			key,
+			value,
+			ttlSeconds === undefined
+				? undefined
+				: { expirationTtl: Math.max(Math.ceil(ttlSeconds), MIN_TTL) }
+		);
+	}
+
+	putJson(key: string, value: unknown, options?: KvPutOptions): Promise<void> {
+		return this.put(key, JSON.stringify(value), options);
 	}
 }
