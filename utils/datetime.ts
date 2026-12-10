@@ -1,7 +1,6 @@
 import {
 	CalendarDate,
 	type DateDuration,
-	DateFormatter,
 	fromDate,
 	getDayOfWeek,
 	getLocalTimeZone,
@@ -11,7 +10,6 @@ import {
 	Time,
 	toCalendarDate,
 	today,
-	toTime,
 	toZoned,
 	type ZonedDateTime,
 } from '@internationalized/date';
@@ -151,133 +149,6 @@ function dateDiffWeeks(date1: CalendarDate, date2: CalendarDate): number {
 	return Math.floor(diffMs / MS_PER_WEEK);
 }
 
-/* Formatting */
-
-/* Day of the week */
-
-/**
- * Formats a day of the week.
- * @param day - The day of the week to format.
- * @example "Monday" -> "Mon"
- * @returns Formatted string of the day of the week.
- */
-function formatDayShort(day: Day): string {
-	// Use the first three letters of the day
-	return day.slice(0, 3);
-}
-
-/* Calendar Dates */
-
-const FullDateFormatter = new DateFormatter(DEFAULT_LOCALE, {
-	day: 'numeric',
-	month: 'short',
-	year: 'numeric',
-});
-
-const ShortDateFormatter = new DateFormatter(DEFAULT_LOCALE, {
-	day: 'numeric',
-	month: 'short',
-});
-
-const NumFormatter = new DateFormatter(DEFAULT_LOCALE, {
-	day: '2-digit',
-	month: '2-digit',
-	year: 'numeric',
-});
-
-const MonthFormatter = new DateFormatter(DEFAULT_LOCALE, {
-	month: 'short',
-	year: '2-digit',
-});
-
-/**
- * @param date The CalendarDate object to format.
- * @returns The formatted date string in dd/mm/yyyy format.
- * @example "05/10/2023"
- */
-function formatDateNum(date: CalendarDate): string {
-	return formatDate(date, NumFormatter);
-}
-
-/**
- * Formats a full date and time.
- * @param datetime The ZonedDateTime object to format.
- * @returns The formatted date and time string.
- * @example "05/10/2023 14:30:00"
- */
-function formatAbsolute(datetime: ZonedDateTime): string {
-	const date = toCalendarDate(datetime);
-	const time = toTime(datetime);
-	return `${formatDateNum(date)} ${formatTimeFull(time)}`;
-}
-
-/**
- * @param date The CalendarDate object to format.
- * @returns The formatted date string.
- * @example "5 Oct 2023"
- */
-function formatDateFull(date: CalendarDate) {
-	return formatDate(date, FullDateFormatter);
-}
-
-/**
- * ISO format
- * @param date The CalendarDate object to format.
- * @returns The formatted date string in YYYY-MM-DD format.
- * @example "2023-10-05"
- */
-function formatDateISO(date: CalendarDate): string {
-	return date.toString();
-}
-
-/**
- * @param date The CalendarDate object to format.
- * @returns string of date in shortened format
- * @example "Oct 5"
- */
-function formatDateShort(date: CalendarDate) {
-	return formatDate(date, ShortDateFormatter);
-}
-
-/* Times */
-
-/**
- * Gives time in HH:MM format
- * @param time
- * @returns string of time in that format
- */
-function formatTime(time: Time): string {
-	const hours = padNum(time.hour, 2);
-	const minutes = padNum(time.minute, 2);
-	return `${hours}:${minutes}`;
-}
-
-/**
- * Gives time in HH:MM:SS format
- * @param time
- * @returns string of time in that format
- */
-function formatTimeFull(time: Time): string {
-	const hours = padNum(time.hour, 2);
-	const minutes = padNum(time.minute, 2);
-	const seconds = padNum(time.second, 2);
-	return `${hours}:${minutes}:${seconds}`;
-}
-
-/** @example "Oct 23" */
-function formatMonth(date: CalendarDate): string {
-	return formatDate(date, MonthFormatter);
-}
-
-/** @example "5 Oct 2023, 14:30" */
-function formatDateTime(datetime: ZonedDateTime): string {
-	return `${formatDateFull(toCalendarDate(datetime))}, ${formatTime(toTime(datetime))}`;
-}
-
-function formatTimeEnd(timeStart: Time, durationMinutes: number): string {
-	return formatTime(timeStart.add({ minutes: durationMinutes }));
-}
-
 /** Rebuilds a date from a `$state.snapshot`, which drops the class. */
 function unfreezeDate(raw: { day: number; month: number; year: number }): CalendarDate {
 	return new CalendarDate(raw.year, raw.month, raw.day);
@@ -292,19 +163,6 @@ function unfreezeTime(raw: {
 	return new Time(raw.hour, raw.minute, raw.second, raw.millisecond);
 }
 
-/* Helpers */
-
-function formatDate(date: CalendarDate, formatter: DateFormatter): string {
-	const nativeDate = date.toDate(getLocalTimeZone());
-	return formatter.format(nativeDate);
-}
-
-function padNum(num: number, len: number): string {
-	if (isNaN(num)) return '0'.repeat(len);
-
-	return num.toString().padStart(len, '0');
-}
-
 // An absolute instant re-zoned into a viewer's timezone. Without `timezone`, call from client
 // code only: `getLocalTimeZone()` reads the current runtime's zone, so server-side it resolves to
 // the server zone. The apps that display these are `ssr: false`, so that default always runs in
@@ -312,23 +170,6 @@ function padNum(num: number, len: number): string {
 // the viewer's stored `user.timezone` explicitly.
 const inViewerZone = (zdt: ZonedDateTime, timezone?: string): ZonedDateTime =>
 	fromDate(zdt.toDate(), timezone ?? getLocalTimeZone());
-
-/** HH:MM in the viewer's timezone (stored `timezone`, else the browser's local zone). */
-const formatLocalTime = (zdt: ZonedDateTime, timezone?: string): string =>
-	formatTime(toTime(inViewerZone(zdt, timezone)));
-
-/** Full date (e.g. "5 Oct 2023") in the viewer's timezone (stored `timezone`, else the browser's local zone). */
-const formatLocalDateFull = (zdt: ZonedDateTime, timezone?: string): string =>
-	formatDateFull(toCalendarDate(inViewerZone(zdt, timezone)));
-
-/** Numeric date (dd/mm/yyyy) in the viewer's local timezone. */
-const formatLocalDateNum = (zdt: ZonedDateTime): string =>
-	formatDateNum(toCalendarDate(inViewerZone(zdt)));
-
-/** Numeric date + HH:MM:SS (e.g. "05/10/2023 14:30:00") in the viewer's timezone (stored
- *  `timezone`, else the browser's local zone). */
-const formatLocalDateTime = (zdt: ZonedDateTime, timezone?: string): string =>
-	formatAbsolute(inViewerZone(zdt, timezone));
 
 /** Whole days from `zdt` (a past instant) to today, in the viewer's timezone (clamped ≥ 0). */
 const daysSince = (zdt: ZonedDateTime): number =>
@@ -338,22 +179,10 @@ const daysSince = (zdt: ZonedDateTime): number =>
 const daysUntil = (zdt: ZonedDateTime): number =>
 	Math.max(0, toCalendarDate(inViewerZone(zdt)).compare(today(getLocalTimeZone())));
 
-/** Full local date + whole days since the instant, for a "started/created on {date} · {daysAgo}d ago" UI. */
-const formatDateWithDaysAgo = (zdt: ZonedDateTime): { date: string; daysAgo: number } => ({
-	date: formatLocalDateFull(zdt),
-	daysAgo: daysSince(zdt),
-});
-
 /** `from`, pulled forward so the inclusive `from`→`to` range spans at most `maxDays` days.
  *  A range already within the limit comes back unchanged. */
 const clampSpanStart = (from: CalendarDate, to: CalendarDate, maxDays: number): CalendarDate =>
 	to.compare(from) > maxDays ? to.subtract({ days: maxDays }) : from;
-
-/** Short weekday label for a date, e.g. "Mon". */
-const weekdayShort = (date: CalendarDate): string => formatDayShort(getDayOfDate(date));
-
-/** A CalendarDate as a short weekday + day-of-month, e.g. "Mon 31". */
-const formatWeekdayDay = (date: CalendarDate): string => `${weekdayShort(date)} ${date.day}`;
 
 /** A ClickHouse DateTime, returned as epoch seconds (the `unix_timestamp` output format), as a ZonedDateTime. */
 const zonedFromUnixSeconds = (seconds: number): ZonedDateTime =>
@@ -383,46 +212,10 @@ const toUnixMillis = (zdt: ZonedDateTime): number => zdt.toDate().getTime();
 const calendarFromChDate = (s: null | string | undefined): CalendarDate | null =>
 	s && s !== '1970-01-01' ? parseDate(s) : null;
 
-/**
- * Compact, human relative time for a **past** instant, rendered in the viewer's timezone:
- * "Just now" (< 1 min), "5m" (< 1 h), "3h" (< 1 day), "Yesterday" (exactly 1 day), then "4d".
- * Elapsed time is the absolute now→`zdt` gap, so the result is timezone-independent.
- */
-const formatRelativeShort = (zdt: ZonedDateTime): string => {
-	const minutes = Math.floor(now(getLocalTimeZone()).compare(zdt) / 60_000);
-	if (minutes < 1) return 'Just now';
-	if (minutes < 60) return `${minutes}m`;
-	const hours = Math.floor(minutes / 60);
-	if (hours < 24) return `${hours}h`;
-	const days = Math.floor(hours / 24);
-	if (days === 1) return 'Yesterday';
-	return `${days}d`;
-};
-
-/**
- * Full-word relative time for a **past** instant: "Just now" (< 1 min), "5 minutes ago",
- * "1 hour ago", "10 hours ago", "3 days ago"; 30 days or more falls back to the full local date.
- * Elapsed time is the absolute gap, so the result is timezone-independent. `from` is the "now"
- * to measure against (injectable for tests).
- */
-const formatRelativeAgo = (
-	zdt: ZonedDateTime,
-	from: ZonedDateTime = now(getLocalTimeZone())
-): string => {
-	const minutes = Math.floor(from.compare(zdt) / 60_000);
-	if (minutes < 1) return 'Just now';
-	if (minutes < 60) return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'} ago`;
-	const hours = Math.floor(minutes / 60);
-	if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`;
-	const days = Math.floor(hours / 24);
-	if (days < 30) return `${days} ${days === 1 ? 'day' : 'days'} ago`;
-	return formatLocalDateFull(zdt);
-};
-
-/** Date/time formatting + wire-format conversion — a plain object of functions (a Library, same
- *  pattern as `Crypto`/`Schema`/`Normalize`), not a service: pure functions, no I/O. `ServerDt`
- *  (above) is a tiny library of its own already — `now()`/`today()` in the server timezone —
- *  so it stays a standalone export rather than folding in here. */
+/** Date and time maths plus wire-format conversion — a plain object of functions (a Library, same
+ *  pattern as `Crypto`/`Schema`/`Normalize`), not a service: pure functions, no I/O. Turning a date
+ *  into a display string is `DateFormat`. `ServerDt` (above) is a tiny library of its own already —
+ *  `now()`/`today()` in the server timezone — so it stays a standalone export rather than folding in here. */
 export const Datetime = {
 	calendarFromChDate,
 	checkOverlap,
@@ -432,37 +225,18 @@ export const Datetime = {
 	daysSince,
 	dayStartUnix,
 	daysUntil,
-	formatAbsolute,
-	formatDateFull,
-	formatDateISO,
-	formatDateNum,
-	formatDateShort,
-	formatDateTime,
-	formatDateWithDaysAgo,
-	formatDayShort,
-	formatLocalDateFull,
-	formatLocalDateNum,
-	formatLocalDateTime,
-	formatLocalTime,
-	formatMonth,
-	formatRelativeAgo,
-	formatRelativeShort,
-	formatTime,
-	formatTimeEnd,
-	formatTimeFull,
-	formatWeekdayDay,
 	getDayIndexOfDate,
 	getDayOfDate,
 	getLastDateOfDay,
 	getLastDatesOfDay,
 	getLastMonths,
 	getNextDateOfDay,
+	inViewerZone,
 	isDateDay,
 	toUnixMillis,
 	toUnixSeconds,
 	unfreezeDate,
 	unfreezeTime,
-	weekdayShort,
 	zonedFromPgTimestamp,
 	zonedFromUnixMillis,
 	zonedFromUnixSeconds,

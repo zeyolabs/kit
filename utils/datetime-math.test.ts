@@ -1,6 +1,7 @@
 import { CalendarDate, CalendarDateTime, Time } from '@internationalized/date';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DateFormat } from './date-format';
 import { Datetime, LocalDateF } from './datetime';
 
 const SERVER_TIME_ZONE = 'Europe/London';
@@ -9,7 +10,6 @@ const {
 	checkOverlap,
 	dateDiffWeeks,
 	datesWithin,
-	formatDateISO,
 	getDayIndexOfDate,
 	getLastDateOfDay,
 	getLastDatesOfDay,
@@ -177,17 +177,17 @@ describe('getNextDateOfDay', () => {
 	it('returns the next date within the week', () => {
 		const date = new CalendarDate(2025, 8, 11); // Monday
 		const nextTuesday = getNextDateOfDay('Tuesday', date);
-		expect(formatDateISO(nextTuesday)).toBe('2025-08-12');
+		expect(DateFormat.dateISO(nextTuesday)).toBe('2025-08-12');
 		const nextSunday = getNextDateOfDay('Sunday', date);
-		expect(formatDateISO(nextSunday)).toBe('2025-08-17');
+		expect(DateFormat.dateISO(nextSunday)).toBe('2025-08-17');
 	});
 
 	it('returns the next date crossing over', () => {
 		const date = new CalendarDate(2025, 8, 14); // Thursday
 		const nextMonday = getNextDateOfDay('Monday', date);
-		expect(formatDateISO(nextMonday)).toBe('2025-08-18');
+		expect(DateFormat.dateISO(nextMonday)).toBe('2025-08-18');
 		const nextWednesday = getNextDateOfDay('Wednesday', date);
-		expect(formatDateISO(nextWednesday)).toBe('2025-08-20');
+		expect(DateFormat.dateISO(nextWednesday)).toBe('2025-08-20');
 	});
 });
 
@@ -196,21 +196,21 @@ describe('getLastDateOfDay', () => {
 
 	it('returns today when it matches the requested day', () => {
 		// Wednesday is day 2
-		expect(formatDateISO(getLastDateOfDay('Wednesday', startDate))).toBe('2024-04-10');
+		expect(DateFormat.dateISO(getLastDateOfDay('Wednesday', startDate))).toBe('2024-04-10');
 	});
 
 	it('returns the most recent occurrence of the requested day', () => {
 		// Most recent Monday (day 0) was 2 days ago
-		expect(formatDateISO(getLastDateOfDay('Monday', startDate))).toBe('2024-04-08');
+		expect(DateFormat.dateISO(getLastDateOfDay('Monday', startDate))).toBe('2024-04-08');
 		// Most recent Tuesday (day 1) was 1 day ago
-		expect(formatDateISO(getLastDateOfDay('Tuesday', startDate))).toBe('2024-04-09');
+		expect(DateFormat.dateISO(getLastDateOfDay('Tuesday', startDate))).toBe('2024-04-09');
 		// Most recent Thursday (day 3) was 6 days ago
-		expect(formatDateISO(getLastDateOfDay('Thursday', startDate))).toBe('2024-04-04');
+		expect(DateFormat.dateISO(getLastDateOfDay('Thursday', startDate))).toBe('2024-04-04');
 	});
 
 	it('handles week boundaries correctly', () => {
 		// Most recent Sunday (day 6) was 3 days ago
-		expect(formatDateISO(getLastDateOfDay('Sunday', startDate))).toBe('2024-04-07');
+		expect(DateFormat.dateISO(getLastDateOfDay('Sunday', startDate))).toBe('2024-04-07');
 	});
 });
 
@@ -221,26 +221,26 @@ describe('getLastDatesOfDay', () => {
 		// If today is Wednesday (day 2), the most recent Monday (day 0) was 2 days ago
 		const mondayDates = getLastDatesOfDay('Monday', 1, startDate);
 		expect(mondayDates).toHaveLength(1);
-		expect(formatDateISO(mondayDates[0])).toBe('2024-04-08');
+		expect(DateFormat.dateISO(mondayDates[0])).toBe('2024-04-08');
 
 		// The most recent Tuesday (day 1) was 1 day ago
 		const tuesdayDates = getLastDatesOfDay('Tuesday', 1, startDate);
 		expect(tuesdayDates).toHaveLength(1);
-		expect(formatDateISO(tuesdayDates[0])).toBe('2024-04-09');
+		expect(DateFormat.dateISO(tuesdayDates[0])).toBe('2024-04-09');
 
 		// The most recent Wednesday (day 2) is today
 		const wednesdayDates = getLastDatesOfDay('Wednesday', 1, startDate);
 		expect(wednesdayDates).toHaveLength(1);
-		expect(formatDateISO(wednesdayDates[0])).toBe('2024-04-10');
+		expect(DateFormat.dateISO(wednesdayDates[0])).toBe('2024-04-10');
 	});
 
 	it('returns multiple dates when count > 1', () => {
 		// Get the last 3 Mondays (ordered from oldest to most recent)
 		const mondayDates = getLastDatesOfDay('Monday', 3, startDate);
 		expect(mondayDates).toHaveLength(3);
-		expect(formatDateISO(mondayDates[0])).toBe('2024-03-25'); // Oldest Monday
-		expect(formatDateISO(mondayDates[1])).toBe('2024-04-01'); // Middle Monday
-		expect(formatDateISO(mondayDates[2])).toBe('2024-04-08'); // Most recent Monday
+		expect(DateFormat.dateISO(mondayDates[0])).toBe('2024-03-25'); // Oldest Monday
+		expect(DateFormat.dateISO(mondayDates[1])).toBe('2024-04-01'); // Middle Monday
+		expect(DateFormat.dateISO(mondayDates[2])).toBe('2024-04-08'); // Most recent Monday
 	});
 
 	it('returns empty array when count is 0 or negative', () => {
@@ -252,8 +252,8 @@ describe('getLastDatesOfDay', () => {
 		// If today is Wednesday (day 2), the most recent Sunday (day 6) was 3 days ago
 		const sundayDates = getLastDatesOfDay('Sunday', 2, startDate);
 		expect(sundayDates).toHaveLength(2);
-		expect(formatDateISO(sundayDates[0])).toBe('2024-03-31'); // Previous Sunday (oldest)
-		expect(formatDateISO(sundayDates[1])).toBe('2024-04-07'); // Most recent Sunday
+		expect(DateFormat.dateISO(sundayDates[0])).toBe('2024-03-31'); // Previous Sunday (oldest)
+		expect(DateFormat.dateISO(sundayDates[1])).toBe('2024-04-07'); // Most recent Sunday
 	});
 });
 
@@ -263,15 +263,15 @@ describe('getLastMonths', () => {
 	it('should return the correct first day of the last 3 months', () => {
 		const months = getLastMonths(3, startDate);
 		expect(months).toHaveLength(3);
-		expect(formatDateISO(months[0])).toBe('2024-03-01');
-		expect(formatDateISO(months[1])).toBe('2024-04-01');
-		expect(formatDateISO(months[2])).toBe('2024-05-01');
+		expect(DateFormat.dateISO(months[0])).toBe('2024-03-01');
+		expect(DateFormat.dateISO(months[1])).toBe('2024-04-01');
+		expect(DateFormat.dateISO(months[2])).toBe('2024-05-01');
 	});
 
 	it('should return the correct first day of the last month', () => {
 		const months = getLastMonths(1, startDate);
 		expect(months).toHaveLength(1);
-		expect(formatDateISO(months[0])).toBe('2024-05-01');
+		expect(DateFormat.dateISO(months[0])).toBe('2024-05-01');
 	});
 
 	it('should handle year boundaries correctly', () => {
@@ -279,10 +279,10 @@ describe('getLastMonths', () => {
 		const startDate = new CalendarDate(2024, 2, 15);
 		const months = getLastMonths(4, startDate);
 		expect(months).toHaveLength(4);
-		expect(formatDateISO(months[0])).toBe('2023-11-01');
-		expect(formatDateISO(months[1])).toBe('2023-12-01');
-		expect(formatDateISO(months[2])).toBe('2024-01-01');
-		expect(formatDateISO(months[3])).toBe('2024-02-01');
+		expect(DateFormat.dateISO(months[0])).toBe('2023-11-01');
+		expect(DateFormat.dateISO(months[1])).toBe('2023-12-01');
+		expect(DateFormat.dateISO(months[2])).toBe('2024-01-01');
+		expect(DateFormat.dateISO(months[3])).toBe('2024-02-01');
 	});
 
 	it('should return an empty array when count is 0', () => {
@@ -299,9 +299,9 @@ describe('getLastMonths', () => {
 		const startDate = new CalendarDate(2023, 8, 1);
 		const months = getLastMonths(3, startDate);
 		expect(months).toHaveLength(3);
-		expect(formatDateISO(months[0])).toBe('2023-06-01');
-		expect(formatDateISO(months[1])).toBe('2023-07-01');
-		expect(formatDateISO(months[2])).toBe('2023-08-01');
+		expect(DateFormat.dateISO(months[0])).toBe('2023-06-01');
+		expect(DateFormat.dateISO(months[1])).toBe('2023-07-01');
+		expect(DateFormat.dateISO(months[2])).toBe('2023-08-01');
 	});
 
 	it('should handle the end of a month correctly', () => {
@@ -309,8 +309,8 @@ describe('getLastMonths', () => {
 		const startDate = new CalendarDate(2024, 3, 31);
 		const months = getLastMonths(2, startDate);
 		expect(months).toHaveLength(2);
-		expect(formatDateISO(months[0])).toBe('2024-02-01');
-		expect(formatDateISO(months[1])).toBe('2024-03-01');
+		expect(DateFormat.dateISO(months[0])).toBe('2024-02-01');
+		expect(DateFormat.dateISO(months[1])).toBe('2024-03-01');
 	});
 });
 
