@@ -22,7 +22,8 @@ own code. Kit does not ship a configurable auth system for apps to switch on.
    threshold, a hard maximum age, a `__Host-` cookie that is HttpOnly, Secure, host-only and SameSite
    Lax.
 8. **Recent re-verification** (15 minutes) before sensitive actions: changing email, adding a
-   passkey, signing out everywhere.
+   passkey, signing out everywhere. A past-window action answers a 403 with `REAUTH_REQUIRED_MESSAGE`; the client
+   spots it with `Reauth.isRequired` (`auth/reauth`), asks the user to confirm, and retries.
 9. **Passkeys use a vetted WebAuthn library.** Challenges are single-use and short-lived, the
    relying-party id is fixed, origin and user verification are checked, the sign counter is stored,
    and the COSE algorithm id is kept with each credential.
